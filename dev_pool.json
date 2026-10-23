@@ -1,5 +1,5 @@
 {
-  "sources": [],
+  "sources": ["G01", "G02", "G09", "G10", "G32", "G34", "G35", "G37"],
   "merged_into_dev": [],
-  "note": "Fill in the eight sources drawn with seed 2026 (group ids such as G01, or publication strings). They were scored as outer tests on 22 October 2026, so they are the development pool. Leave merged_into_dev empty until the provenance check, then add the confirmatory twin of any development source it merges."
+  "note": "The eight sources drawn with seed 2026 by development_pool() in the teammate's starter code (dbii_cleaning/src/splits.py, stratified by F, P, S). The committed list in dbii_cleaning/results/dev_baselines/dev_pool.json was reproduced exactly by rerunning that function on DB II v2.1.0 on 22 October 2026, and maps to G01 Oseland 1998, G02 doi 10.1016/j.buildenv.2015.12.019, G09 Honnekeri et al. 2014 India, G10 Schiller 1990, G32 doi 10.1016/j.enbuild.2014.03.054, G34 Benton and Brager 1994 Sunset (ACT2), G35 Andamon 2006, G37 doi 10.1016/j.enbuild.2020.109761 (3 F, 3 P, 2 S). Their outer test scores were seen for the class prior, logistic regression, LightGBM, A0, B1 and B2 in that starter run, so they are the development pool and are not redrawn. Leave merged_into_dev empty until the provenance check. If it merges G41 or G42 with G34, or G17 with G09, add the twin here before any confirmatory test is opened."
 }
