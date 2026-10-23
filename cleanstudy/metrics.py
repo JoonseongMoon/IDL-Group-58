@@ -87,11 +87,6 @@ def source_avg(values, src):
     return float(np.mean(list(ps.values()))) if ps else float("nan")
 
 
-def prior_brier_skill(p_model, p_prior, y, src):
-    """Brier skill over the training class prior, source averaged. Used only to describe precision (gate 5)."""
-    return source_avg(brier_rows(p_prior, y), src) - source_avg(brier_rows(p_model, y), src)
-
-
 def score_block(p, y, strong=None):
     """Every per source score used by the scorers, for one ensemble on one source."""
     out = {"n_votes": int(len(y)), "brier": float(brier_rows(p, y).mean()), "logloss": float(logloss_rows(p, y).mean()),

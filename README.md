@@ -82,7 +82,6 @@ python selftest_stats.py
 python selftest_pipeline.py --data data --out runs\selftest
 python selftest_scoring.py --data data --tmp runs\selftest_scoring
 python list_sources.py --data data
-rem  fill dev_pool.json with the eight development group ids, then
 python run_dev_pool.py --data data --only G01 --preset smoke --out runs\dev_smoke
 python run_dev_pool.py --data data --out runs\dev --preset dev_fast --cpu-workers 12
 python score_dev_pool.py --data data --runs runs\dev --out runs\dev_scored
@@ -92,7 +91,7 @@ python reproduce_baseline.py --data data --out runs\baseline --ros --leak-check
 1. `fetch_data.py` downloads the data and checks the hashes.
 2. The three self tests take a few minutes in total. `selftest_scoring.py` runs both scorers on synthetic predictions, so no real outer test is opened.
 3. `list_sources.py` prints all 45 sources with their group id, size, F, P or S, cooling label and strong sensation count, and writes `sources.csv`.
-4. **Fill `dev_pool.json`.** Put the eight sources drawn with seed 2026 under `"sources"`, as group ids (`"G01"`) or publication strings. Leave `"merged_into_dev"` empty until the provenance check closes. Every script that needs the pool stops with a message while the file is empty, and warns if it does not list eight sources. Commit the filled file, since its hash goes into the confirmatory output.
+4. **`dev_pool.json`** lists the eight sources drawn with seed 2026 (G01, G02, G09, G10, G32, G34, G35, G37) and is committed, since its hash goes into the confirmatory output. Leave `"merged_into_dev"` empty until the provenance check closes. Every script that needs the pool stops with a message if the file is empty, and warns if it does not list eight sources.
 5. The smoke run holds out G01 with tiny models, to check the whole path on your machine in a few minutes.
 6. The `dev_fast` run holds out each development source in turn. A finished source is skipped, so it can be stopped and restarted. Each split trains 1,400 ordinary MLPs, 40 W2 and 40 W2a models, about a third of a protocol split's MLP fits, so all eight together cost roughly 2.7 protocol splits. `--only G05 G13` runs a subset. Set `--cpu-workers` to the number of physical CPU cores minus two.
 7. `score_dev_pool.py` writes the tables and figures for the report (below).
