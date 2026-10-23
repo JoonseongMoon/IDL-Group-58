@@ -1,0 +1,18 @@
+# data and run outputs never go into git
+data/
+runs/
+sources.csv
+*.npz
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# OS and editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
