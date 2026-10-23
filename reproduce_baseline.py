@@ -16,6 +16,9 @@ held out source, for each development source present in the cohort. Only develop
 out, so no confirmatory source is scored. Confirmatory sources only appear in training, as they do in the
 development splits.
 
+Outputs: baseline.json, baseline_random_split.csv, baseline_random_split.png (always), baseline_dev_loso.csv and
+random_vs_loso.png (when a development source is in the cohort).
+
 Usage: python reproduce_baseline.py --data data --dev-pool dev_pool.json --out runs/baseline [--ros] [--jobs 8]"""
 import argparse
 import json
@@ -150,9 +153,64 @@ def main():
     json.dump(res, open(os.path.join(a.out, "baseline.json"), "w"), indent=2, default=float)
     pd.DataFrame([{"evaluation": k, **res[k]} for k in variants]).to_csv(os.path.join(a.out, "baseline_random_split.csv"),
                                                                          index=False)
+    plot_random(res, variants["random_split"], y[ite], a.out)
     if len(ok):
         plot(res, ok, a.out)
+    else:
+        print("No development source has complete rows for the twelve inputs, so random_vs_loso.png is not drawn")
     print(f"Written to {a.out}")
+
+
+def plot_random(res, p, yt, out):
+    """Random split evidence that is always drawn. Accuracy against the majority class and the paper, and the
+    confusion matrix of the reproduced forest, row normalised (share of each true class)."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import matplotlib.ticker
+    from sklearn.metrics import confusion_matrix
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(9.6, 3.4), dpi=200, gridspec_kw={"width_ratios": [1.25, 1]})
+    rows = [("majority class", res["random_split"]["majority_accuracy"], GREY),
+            ("random forest", res["random_split"]["accuracy"], BLUE)]
+    if "random_split_ros" in res:
+        rows.append(("random forest, oversampled training", res["random_split_ros"]["accuracy"], BLUE))
+    for i, (name, v, c) in enumerate(rows):
+        a1.plot([0, v], [i, i], color=GRID, linewidth=2, zorder=1)
+        a1.scatter([v], [i], s=60, color=c, edgecolors="white", linewidths=1.4, zorder=3)
+        a1.text(v - 0.025, i + 0.22, f"{v:.1%}", va="bottom", ha="center", color=INK, fontsize=9)
+    a1.axvline(PAPER["accuracy"], color=INK2, linewidth=0.8, linestyle=(0, (3, 3)))
+    a1.text(PAPER["accuracy"], len(rows) - 0.45, f"paper {PAPER['accuracy']:.1%}", color=INK2, fontsize=8, ha="center")
+    a1.set_yticks(range(len(rows)), [r[0] for r in rows], color=INK, fontsize=9)
+    a1.set_xlim(0, 1)
+    a1.set_ylim(-0.6, len(rows) - 0.2)
+    a1.xaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1.0, decimals=0))
+    a1.set_xlabel(f"Accuracy on the 30% test part ({res['random_split']['n']:,} votes)", color=INK2, fontsize=9)
+    a1.set_title("Random 70/30 split", loc="left", color=INK, fontsize=10.5)
+    a1.grid(axis="x", color=GRID, linewidth=0.8)
+    a1.set_axisbelow(True)
+    for sp in ("top", "right", "left"):
+        a1.spines[sp].set_visible(False)
+    a1.spines["bottom"].set_color(GRID)
+    a1.tick_params(colors=INK2, labelsize=9, length=0)
+    cm = confusion_matrix(yt, p.argmax(1), labels=[0, 1, 2])
+    share = cm / np.maximum(cm.sum(1, keepdims=True), 1)
+    a2.imshow(share, cmap="Blues", vmin=0, vmax=1)
+    for i in range(3):
+        for j in range(3):
+            a2.text(j, i, f"{share[i, j]:.0%}\n{cm[i, j]:,}", ha="center", va="center", fontsize=8.5,
+                    color="white" if share[i, j] > 0.55 else INK)
+    a2.set_xticks(range(3), CLASSES, fontsize=8.5, color=INK)
+    a2.set_yticks(range(3), CLASSES, fontsize=8.5, color=INK)
+    a2.set_xlabel("Predicted", color=INK2, fontsize=9)
+    a2.set_ylabel("Observed", color=INK2, fontsize=9)
+    a2.set_title("Confusion matrix (row share, count)", loc="left", color=INK, fontsize=10.5)
+    a2.tick_params(length=0)
+    for sp in a2.spines.values():
+        sp.set_visible(False)
+    fig.suptitle("Haghirad et al. 2024 random forest, reproduced on DB II v2.1.0", x=0.01, ha="left", color=INK, fontsize=10.5)
+    fig.tight_layout()
+    fig.savefig(os.path.join(out, "baseline_random_split.png"), facecolor="white")
+    plt.close(fig)
 
 
 def plot(res, ok, out):

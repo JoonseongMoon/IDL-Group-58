@@ -106,7 +106,8 @@ python reproduce_baseline.py --data data --out runs\baseline --ros --leak-check
 | `runs\dev_scored\dev_paired_differences.png` | Per source A0 minus arm for the MLP arms, mean and interval, with the ±δ band |
 | `runs\dev_scored\w2_weights.png` | Learned weight by training loss and by vote group, W2 against W2a, at the selected settings |
 | `runs\dev_scored\dev_report.md` | The tables in one file, labelled as development results |
-| `runs\baseline\baseline.json`, `.csv`, `random_vs_loso.png` | Random split accuracy against the paper's 72.4% (a test run gave 66.5% on 18,532 rows), class counts against the paper's, and accuracy on each held out development source |
+| `runs\baseline\baseline_random_split.png` | Always drawn. Random split accuracy against the majority class and the paper's 72.4% (a test run gave 66.5% on 18,532 rows), and the confusion matrix of the reproduced forest |
+| `runs\baseline\baseline.json`, `.csv`, `random_vs_loso.png` | Every number above, class counts against the paper's, and accuracy on each held out development source (the figure only when a development source is in the cohort) |
 
 The midterm numbers are development results. They are not pooled with the confirmatory run, and the report should say that eight development sources were held out under the same nested design.
 
