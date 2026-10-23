@@ -176,30 +176,56 @@ def _style(ax):
     ax.tick_params(colors=INK2, labelsize=9, length=0)
 
 
+ARM_ORDER = ["R0", "R6", "R5", "N2", "B1", "B2", "BAL", "B1t", "B2t", "BALt", "W1", "W2", "W2a", "MT"]
+ARM_GROUP = {"R0": "cleaning rules", "B1": "source balancing", "W1": "loss and weighting"}
+
+
 def plot_paired(per, wide, delta, out):
+    """Per source A0 minus arm for the MLP arms, in protocol order. The axis is zoomed to the arms whose mean lies
+    within five delta, and an arm beyond that (N2 so far) is marked at the edge with its mean written out, so
+    one large harm does not squeeze every other arm into the delta band."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     if "mlp A0" not in wide:
         return []
-    labs = [l for l in sorted(per[per.family == "mlp"].arm_label.unique()) if l != "mlp A0" and not ("C1(" in l or "C2(" in l)]
-    if not labs:
+    have = {l.replace("mlp ", "") for l in per[per.family == "mlp"].arm_label.unique()}
+    arms = [a for a in ARM_ORDER if a in have] + sorted(have - set(ARM_ORDER) - {"A0"} - {a for a in have if "(" in a})
+    if not arms:
         return []
-    fig, ax = plt.subplots(figsize=(7.2, 0.42 * len(labs) + 1.4), dpi=200)
-    for i, lab in enumerate(labs):
-        dd = (wide["mlp A0"] - wide[lab]).dropna()
-        ax.scatter(dd.values, np.full(len(dd), i), s=22, color=GREY, alpha=0.8, linewidths=0, zorder=2)
+    diffs = {a: (wide["mlp A0"] - wide[f"mlp {a}"]).dropna() for a in arms}
+    near = [d for d in diffs.values() if len(d) and abs(d.mean()) <= 5 * delta]
+    span = max([3 * delta] + [float(np.abs(d).max()) for d in near]) * 1.15
+    fig, ax = plt.subplots(figsize=(7.2, 0.36 * len(arms) + 1.5), dpi=200)
+    for i, a in enumerate(arms):
+        dd = diffs[a]
+        if not len(dd):
+            continue
+        if abs(dd.mean()) > 5 * delta:
+            edge = -span if dd.mean() < 0 else span
+            ax.annotate("", xy=(edge, i), xytext=(edge * 0.72, i),
+                        arrowprops=dict(arrowstyle="-|>", color=ORANGE, linewidth=1.6))
+            ax.text(edge * 0.70, i - 0.32, f"off scale, mean {dd.mean():+.3f}, all {len(dd)} sources worse"
+                    if (dd < 0).all() else f"off scale, mean {dd.mean():+.3f}",
+                    color=ORANGE, fontsize=8, ha="left" if edge < 0 else "right", va="center")
+            continue
+        ax.scatter(dd.values, np.full(len(dd), i), s=20, color=GREY, alpha=0.85, linewidths=0, zorder=2)
         if len(dd) > 1:
             lo, hi = bootstrap_ci(dd.values)
             ax.plot([lo, hi], [i, i], color=BLUE, linewidth=2, solid_capstyle="round", zorder=3)
-        ax.scatter([dd.mean()], [i], s=60, color=BLUE, edgecolors="white", linewidths=1.5, zorder=4)
+        ax.scatter([dd.mean()], [i], s=56, color=BLUE, edgecolors="white", linewidths=1.5, zorder=4)
+    for i, a in enumerate(arms):
+        if a in ARM_GROUP and i > 0:
+            ax.axhline(i - 0.5, color=GRID, linewidth=0.8, zorder=0)
     ax.axvspan(-delta, delta, color=GRID, alpha=0.5, zorder=0, linewidth=0)
     ax.axvline(0, color=INK2, linewidth=0.8, zorder=1)
-    ax.set_yticks(range(len(labs)), [l.replace("mlp ", "") for l in labs], color=INK, fontsize=9)
+    ax.set_xlim(-span, span)
+    ax.set_yticks(range(len(arms)), arms, color=INK, fontsize=9)
     ax.invert_yaxis()
     ax.set_xlabel(f"A0 Brier minus arm Brier per development source (positive = arm better). Grey band ±δ = {delta}",
                   color=INK2, fontsize=9)
-    ax.set_title("Development pool. Paired differences against keeping every vote (A0)", loc="left", color=INK, fontsize=10.5)
+    ax.set_title("Development pool. MLP arms against keeping every vote (A0), mean and 95% pointwise interval",
+                 loc="left", color=INK, fontsize=10)
     _style(ax)
     fig.tight_layout()
     path = os.path.join(out, "dev_paired_differences.png")

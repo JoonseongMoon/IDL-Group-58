@@ -27,7 +27,7 @@ import os
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import accuracy_score, f1_score
+from sklearn.metrics import accuracy_score, confusion_matrix, f1_score
 from sklearn.model_selection import GridSearchCV, StratifiedKFold, train_test_split
 
 from cleanstudy.config import CLASSES
@@ -125,6 +125,8 @@ def main():
     for k, p in variants.items():
         p, yt = p if isinstance(p, tuple) else (p, y[ite])
         res[k] = scores(p, yt, majority)
+        if k == "random_split":  # stored so make_report_figures.py can redraw without refitting
+            res[k]["confusion_matrix"] = confusion_matrix(yt, p.argmax(1), labels=[0, 1, 2]).tolist()
         print(f"{k}: accuracy {res[k]['accuracy']:.3f} (paper {PAPER['accuracy']}), macro F1 {res[k]['macro_f1']:.3f}, "
               f"Brier {res[k]['brier']:.4f}, majority {res[k]['majority_accuracy']:.3f}")
 
@@ -219,7 +221,7 @@ def plot(res, ok, out):
     import matplotlib.pyplot as plt
     import matplotlib.ticker
     ok = ok.sort_values("accuracy")
-    fig, ax = plt.subplots(figsize=(7.2, 0.38 * len(ok) + 2.0), dpi=200)
+    fig, ax = plt.subplots(figsize=(7.6, 0.38 * len(ok) + 2.0), dpi=200)
     yy = np.arange(len(ok))
     ax.scatter(ok.majority_accuracy, yy, s=26, facecolors="white", edgecolors=GREY, linewidths=1.2, zorder=2,
                label="majority class, same source")
@@ -227,12 +229,12 @@ def plot(res, ok, out):
                label="random forest, source held out")
     r = res["random_split"]["accuracy"]
     ax.axvline(r, color=ORANGE, linewidth=2, zorder=1)
-    ax.text(r, len(ok) - 0.3, f" random 70/30 split {r:.1%}", color=ORANGE, fontsize=8.5, va="bottom")
+    ax.text(r - 0.004, len(ok) - 0.3, f"random 70/30 split {r:.1%}", color=ORANGE, fontsize=8.5, va="bottom", ha="right")
     ax.axvline(PAPER["accuracy"], color=INK2, linewidth=0.8, linestyle=(0, (3, 3)), zorder=1)
-    ax.text(PAPER["accuracy"], -0.9, f"paper {PAPER['accuracy']:.1%} ", color=INK2, fontsize=8, ha="right", va="top")
+    ax.text(PAPER["accuracy"] + 0.004, -0.9, f"paper {PAPER['accuracy']:.1%}", color=INK2, fontsize=8, ha="left", va="top")
     ax.set_yticks(yy, [f"{g} ({n:,} votes)" for g, n in zip(ok.group_id, ok.n)], color=INK, fontsize=9)
     ax.set_xlabel("Accuracy on thermal preference", color=INK2, fontsize=9)
-    ax.set_title("Haghirad et al. 2024 baseline. Random split against unseen development sources", loc="left",
+    ax.set_title("Haghirad et al. 2024 random forest. Random split against unseen sources", loc="left",
                  color=INK, fontsize=10.5, pad=22)
     ax.legend(frameon=False, fontsize=8.5, loc="lower left", bbox_to_anchor=(0, 1.0), ncol=2, handletextpad=0.3,
               borderaxespad=0.2)

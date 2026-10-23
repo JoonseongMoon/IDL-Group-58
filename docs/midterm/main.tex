@@ -1,0 +1,268 @@
+% 11-785 midterm report, Group 58.
+% Built on the course template (neurips_2019.sty, [final] option). The style file is unmodified.
+\documentclass{article}
+
+\PassOptionsToPackage{numbers,sort&compress}{natbib}
+\usepackage[final]{neurips_2019}
+\makeatletter
+\renewcommand{\@notice}{} % no conference notice at the bottom of page 1
+\makeatother
+
+\usepackage[utf8]{inputenc} % allow utf-8 input
+\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
+\usepackage{hyperref}       % hyperlinks
+\usepackage{url}            % simple URL typesetting
+\usepackage{booktabs}       % professional-quality tables
+\usepackage{amsfonts}       % blackboard math symbols
+\usepackage{nicefrac}       % compact symbols for 1/2, etc.
+\usepackage{microtype}      % microtypography
+\renewcommand{\ttdefault}{pcr} % Type 1 typewriter font (Courier) for URLs, avoids bitmap fonts
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{array}
+\usepackage{float}      % [H]: figures stay between paragraphs
+\usepackage{wrapfig}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,calc}
+
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black}
+\setlist{itemsep=1pt,topsep=2pt,parsep=0pt,leftmargin=1.4em}
+
+\title{When Does Cleaning Thermal Comfort Votes Help Prediction for Unseen Sources?}
+
+\author{%
+  Fengrui (David) Liu \\
+  Carnegie Mellon University\\
+  Pittsburgh, PA 15213 \\
+  \And
+  Joonseong (Tim) Moon \\
+  Carnegie Mellon University\\
+  Pittsburgh, PA 15213 \\
+}
+
+\begin{document}
+\raggedbottom
+
+\maketitle
+
+\begin{abstract}
+Thermal preference models predict whether occupants want a room cooler, unchanged or warmer. Many pipelines delete unusual-looking survey votes before training without checking whether this helps in buildings the model has not seen. We clean only the training studies, score each held-out study as released, compare every cleaning rule with random deletion of the same size and mix, and test whether a network that learns how much each vote counts can replace deletion. In an exploratory run on eight development studies from the ASHRAE Global Thermal Comfort Database~II, three published rules change the Brier score by less than 0.004, an adapted clustering filter worsens all eight, and learned weighting performs about as well as balancing the studies.
+\end{abstract}
+
+% ---------------------------------------------------------------------------
+\section{Introduction}
+
+Thermal preference models predict, from room conditions and what occupants wear and do, whether a person wants the space cooler, unchanged or warmer, and are used in buildings outside their training data. The largest public collection of such surveys is the ASHRAE Global Thermal Comfort Database~II (DB~II)~\cite{foldvary2018dbii}, and many studies that use it delete votes that look out of range, inconsistent or far from a cluster before training~\cite{zhang2023outlier,xiong2024,tan2025}.
+
+A filter has no ground truth, however. A vote that looks odd may come from a real person in a real building, for example one sitting under air movement that was never measured. If cleaning removes such people unevenly, a model can score better on cleaned test data while serving new buildings worse. Prior work scores cleaning on cleaned data, or on random splits that put one building's votes in both training and test, so in the studies we reviewed this risk is unmeasured. We ask two questions on whole studies held out before any cleaning:
+\begin{itemize}
+\item \textbf{RQ1 (cleaning).} Does a published cleaning rule improve preference prediction on an unseen study, and does any change come from deleting fewer votes, from a different mix of votes, or from the particular votes it selects?
+\item \textbf{RQ2 (learning instead of deleting).} Can a network that learns a weight for every vote~\cite{shu2019mwn} match or beat simple balancing across studies without deleting any vote?
+\end{itemize}
+Our quantitative objective is to resolve source-averaged Brier differences of $\delta = 0.010$ (Section~\ref{sec:metric}).
+
+% ---------------------------------------------------------------------------
+\section{Related work and background}
+
+\textbf{Cleaning in DB~II work.} \citet{zhang2023outlier} compared $3\sigma$, IQR and Hampel outlier rules on DB~II before a random train/test split. \citet{hu2019} removed every hottest-sensation vote; \citet{xiong2024} filtered votes with association rules, noting they may be genuine. \citet{tan2025} kept only votes whose $k$-means cluster maps to their own label and reported accuracy rising from 0.60 to 1.00 on the filtered data, with no held-out split described. None compares training with and without a rule on studies held out before cleaning; that is our gap.
+
+\textbf{Evaluation and baselines.} \citet{guo2026ordinal} hold out whole studies without filtering, the design closest to ours. \citet{haghirad2024} report 72.4\% preference accuracy for a random forest on a random 70/30 split, our literature baseline (Section~\ref{sec:baseline}). Our primary metric, the Brier score, is strictly proper~\cite{gneiting2007}: it rewards honest probabilities, not only the top class. Generalized cross entropy (GCE)~\cite{zhang2018gce} bounds the loss of badly fitted votes and Meta-Weight-Net (MWN)~\cite{shu2019mwn} learns per-example weights from a meta set; both target noisy labels, but here they only reweight votes.
+
+% ---------------------------------------------------------------------------
+\section{Dataset and preprocessing}
+
+We use DB~II v2.1.0 at commit c527d61~\cite{dbii2023repo}. Votes with a sensation in $[-3,+3]$, a three-class preference, a publication string, the curator's quality flag and valid inputs give 83,747 votes from 45 publication groups. We call each group a \emph{source} (roughly one field study) and number them G01 to G45, largest first. Preferences are 32.9\% cooler, 50.3\% no change and 16.8\% warmer, and the largest source (Oseland 1998, G01) holds 23.2\% of the votes. The five inputs are air temperature, relative humidity, air speed, clothing insulation and metabolic activity. Sixteen sources record all five on every row (\emph{F}), 16 have scattered gaps (\emph{P}) and 13 never record at least one input (\emph{S}). Within each training fold, missing values take the training median, a 0/1 indicator flags each missing input, and inputs are standardised. The 17,269 votes whose sensation maps to $\pm2$ or $\pm3$ are \emph{strong sensation} votes; 15.8\% of them still ask for no change, so we do not treat strong sensation as discomfort.
+
+\textbf{Development pool.} Eight sources drawn with seed 2026 form the development pool (G01, G02, G09, G10, G32, G34, G35, G37: 3 F, 3 P and 2 S, 32,215 votes); all results in Section~\ref{sec:results} hold out only these. The other 37 serve in inner training and validation, and eight of them gave rows to the baseline's random split. Their outer tests stay sealed until the code freeze, except for G23, whose smoke-test outer predictions were scored once, so an audit may move it into the pool.
+
+% ---------------------------------------------------------------------------
+\section{Method}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\scriptsize, >=Stealth,
+  box/.style={draw=black!45, rounded corners=2pt, align=center, inner sep=2pt, minimum height=7mm, fill=white},
+  arr/.style={->, black!70, semithick},
+  cell/.style={draw=white, line width=0.7pt, minimum width=4mm, minimum height=3.6mm, inner sep=0pt, font=\tiny\bfseries, text=white}]
+% =============== panel (a) ===============
+\node[anchor=west, font=\small\bfseries] at (-0.05,0.75) {(a) Nested leave-one-source-out};
+\node[box, fill=black!7, text width=19mm] (all)  at (1.0, 0.0)   {45 sources\\83,747 votes};
+\node[box, fill=black!7, text width=19mm] (dev)  at (1.0,-1.38)  {44 sources dealt\\into groups I1--I5};
+\node[box, fill=orange!20, text width=19mm] (test) at (1.0,-3.05) {Held-out source,\\never cleaned};
+\draw[arr] (all) -- (dev);
+\draw[arr] (all.west) -- ++(-0.22,0) |- (test.west);
+\node[font=\tiny, rotate=90, anchor=south] at (-0.22,-1.7) {hold out one};
+% role grid: fold r validates on I_r and weights on I_{r+1}
+\foreach \c in {1,...,5} { \node[font=\tiny] at ({2.95+0.4*(\c-1)}, -0.33) {I\c}; }
+\foreach \r in {1,...,5} {
+  \node[font=\tiny, anchor=west] at (4.8, {-0.68-0.36*(\r-1)}) {fold \r};
+  \foreach \c in {1,...,5} {
+    \pgfmathtruncatemacro{\w}{mod(\r,5)+1}
+    \ifnum\c=\r \def\col{green!50!black!70}\def\lab{V}\else
+      \ifnum\c=\w \def\col{orange!80}\def\lab{W}\else \def\col{blue!60}\def\lab{T}\fi\fi
+    \node[cell, fill=\col] at ({2.95+0.4*(\c-1)}, {-0.68-0.36*(\r-1)}) {\lab};
+  }
+}
+\draw[arr] (dev.east) -- (2.7,-1.38);
+\node[box, fill=orange!20, text width=34mm] (score) at (4.3,-3.05) {Average the 5 inner models;\\Brier score on held-out source};
+\draw[arr] (3.75,-2.33) -- (3.75,-2.68);
+\draw[arr] (test.east) -- (score.west);
+\node[anchor=west, font=\tiny] at (-0.05,-3.82) {%
+  \textcolor{blue!60}{\rule{1.7mm}{1.7mm}}\,T train\quad
+  \textcolor{orange!80}{\rule{1.7mm}{1.7mm}}\,W weighting\quad
+  \textcolor{green!50!black!70}{\rule{1.7mm}{1.7mm}}\,V validate (never cleaned)};
+% =============== panel (b) ===============
+\begin{scope}[xshift=6.35cm]
+\node[anchor=west, font=\small\bfseries] at (-0.05,0.75) {(b) One training step of W2};
+\node[box, fill=blue!12, text width=17mm] (batch) at (0.9,0.0)  {Training batch\\from T groups};
+\node[box, fill=black!7, text width=21mm]  (mlp)   at (3.35,0.0) {MLP $f_\theta$\\$10{\to}128{\to}64{\to}3$};
+\node[box, fill=black!7, text width=15mm]  (loss)  at (5.75,0.0) {Per-vote loss\\$\ell_i(\theta)$};
+\node[box, fill=violet!14, text width=17mm] (gnet) at (5.75,-1.45) {Weight net $g_\phi$\\$w_i = g_\phi(\ell_i)$};
+\node[box, fill=black!7, text width=21mm]  (step)  at (3.35,-1.45) {Look-ahead step\\$\theta' = \theta - \alpha\nabla_\theta \overline{w\ell}$};
+\node[box, fill=orange!20, text width=17mm] (meta) at (0.9,-1.45) {Meta loss on a\\W-group batch};
+\draw[arr] (batch) -- (mlp);
+\draw[arr] (mlp) -- (loss);
+\draw[arr] (loss) -- (gnet);
+\draw[arr] (gnet) -- (step);
+\draw[arr] (step) -- node[above, font=\tiny]{$\theta'$} (meta);
+\draw[arr, violet!75!black, dashed] (meta.south) -- ++(0,-0.42) -| node[pos=0.25, below, font=\tiny]{update $\phi$ with $\nabla_\phi L_{\text{meta}}(\theta')$} (gnet.south);
+\draw[arr, blue!60!black] ($(gnet.north)+(-0.55,0)$) |- (3.6,-0.72) -- (3.6,-0.37);
+\node[font=\tiny, text=blue!60!black, anchor=south] at (4.55,-0.72) {update $\theta$ with $w_i$};
+\node[anchor=west, font=\tiny, text width=66mm] at (-0.05,-3.2) {$\overline{w\ell} = \frac{1}{|B|}\sum_i w_i \ell_i$, with weights normalised to mean one per batch. W2a replaces $g_\phi$ with self-attention over one token per vote (loss, class, inputs, missingness flags).};
+\end{scope}
+\end{tikzpicture}
+\caption{(a) One outer split. The held-out source is never cleaned, and the other 44 rotate through training (T), weighting (W) and validation (V) roles. A0, the rules, the controls and the other ordinary arms train on T and W together, with rules applied to both. W2, W2a, B1t and B2t train their classifier on T only, and W2 and W2a use W as their meta set. (b) One training step of W2.}
+\label{fig:design}
+\end{figure}
+
+\textbf{Validation design.} We use nested leave-one-source-out validation (Figure~\ref{fig:design}a): the 44 non-held-out sources are dealt into inner groups I1--I5, stratified by source kind crossed with a cooling label (air-conditioned, naturally ventilated or mixed). Settings are chosen on the mean validation Brier score over the five inner folds, and the outer prediction averages the five inner models' probabilities.
+
+\textbf{Training arms.} Table~\ref{tab:arms} lists the arms. Each rule has two random-deletion controls: C1 deletes the same \emph{number} of votes, and C2 deletes the same number within each source and preference class, so it also copies the rule's \emph{mix}. A rule versus A0 asks whether cleaning helps; a rule versus C2 asks whether it deletes better votes than random deletion of the same size and mix.
+
+\begin{table}[H]
+  \caption{Training arms. All arms train the same MLP; only the training data or objective changes.}
+  \label{tab:arms}
+  \centering\small
+  \begin{tabular}{@{}l >{\raggedright\arraybackslash}p{2.12in} @{\hspace{8pt}} l >{\raggedright\arraybackslash}p{2.12in}@{}}
+    \toprule
+    \multicolumn{2}{@{}l}{\textit{Deletion arms and controls}} & \multicolumn{2}{l@{}}{\textit{Reweighting and objective arms}} \\
+    \midrule
+    A0 & Keep every eligible vote (reference) & B1, B2 & Weights $1/n_s$ or $1/\sqrt{n_s}$ ($n_s$: source size) \\
+    R0 & Drop rows missing any of the five inputs & B1t, B2t & B1, B2 on W2's three training groups only \\
+    R6 & Drop rows ${>}3$ SD on air speed, activity, clothing, outdoor or globe temp.~\cite{soleimanijavid2026} & W1 & Generalized cross entropy, $q=0.7$~\cite{zhang2018gce} \\
+    R5 & Drop every vote at sensation $+3$~\cite{hu2019} & W2 & Learned loss-to-weight network~\cite{shu2019mwn} \\
+    N2 & After R0, drop votes whose $k$-means cluster maps to another class (adapted)~\cite{tan2025} & W2a & Self-attention weights over the mini-batch (exploratory) \\
+    C1, C2 & Random deletion matched on count, or per source and class & MT & Extra ordinal sensation head (loss weight 0.5) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\textbf{Model.} The predictor is a fixed MLP. A $B\times10$ input batch (five standardised inputs and five missingness flags, whose first-layer weights start at zero) passes through 128 and 64 GELU units with dropout ($B\times128$, $B\times64$) to three logits $z$ ($B\times3$) and a softmax $p_\theta(y\mid x)$. Its 9,859 parameters (1,408 + 8,256 + 195) stay fixed across arms, isolating the effect of data and objective. A class prior, L2 logistic regression and LightGBM (native missing values) form a tabular panel on the same rows.
+
+\textbf{Losses and training.} Most arms minimise the (optionally source-weighted) cross entropy $-\frac{1}{N}\sum_i \log p_\theta(y_i\mid x_i)$. W1 minimises the GCE loss $(1-p_\theta(y_i\mid x_i)^{q})/q$, whose minimiser sharpens true probabilities $\eta$ to $p_k \propto \eta_k^{1/(1-q)}$, so W1 predicts with $\mathrm{softmax}((1-q)\,z)$. W2 weights each vote by $w_i = g_\phi(\ell_i)$, normalised to mean one per batch, where $g_\phi$ has 100 hidden ReLU units and a sigmoid output (301 parameters) and $\phi$ is learned by a one-step look-ahead (Figure~\ref{fig:design}b):
+\begin{equation*}
+\theta'(\phi) = \theta - \alpha\,\nabla_\theta \tfrac{1}{|B|}\textstyle\sum_{i\in B} w_i(\phi)\,\ell_i(\theta), \qquad \phi \leftarrow \phi - \beta\,\nabla_\phi\, L_{\text{meta}}\big(\theta'(\phi)\big),
+\end{equation*}
+where $L_{\text{meta}}$ is cross entropy on weighting-group votes drawn with probability inversely proportional to their source's size, so each source counts equally in expectation. The virtual step uses $\alpha = 0.1$, and $\phi$ is updated with AdamW at learning rate $\beta = 10^{-3}$. W2a replaces $g_\phi$ with one two-head self-attention layer (width 32) over a 14-feature token per vote (Figure~\ref{fig:design}b), so equal-loss votes can get different weights. All MLPs use AdamW on mini-batches of 512 votes drawn uniformly with replacement, up to 200 epochs and early stopping (patience 15) on validation Brier, over eight settings: learning rate $\{10^{-3}, 3\!\times\!10^{-3}\}$, weight decay $\{10^{-4}, 10^{-2}\}$, dropout $\{0.1, 0.3\}$.
+
+\textbf{Evaluation metric.}\label{sec:metric} For source $s$ with $n_s$ votes, probabilities $p_{ik}$ and one-hot labels $y_{ik}$,
+\begin{equation*}
+\mathrm{BS}_s = \frac{1}{n_s}\sum_{i=1}^{n_s}\sum_{k=1}^{3}(p_{ik}-y_{ik})^2, \qquad \Delta = \frac{1}{S}\sum_{s=1}^{S}\big[\mathrm{BS}_s(\text{A0}) - \mathrm{BS}_s(\text{arm})\big],
+\end{equation*}
+so $\Delta > 0$ means the arm beats keeping every vote, and source averaging keeps G01 from deciding the result. For scale, moving seven percentage points between two classes away from the true class probabilities raises the expected Brier score by $0.07^2+0.07^2 \approx 0.010 = \delta$, an illustration, not a general conversion. Secondary metrics are log loss (true-class probability clipped at $10^{-7}$), accuracy, macro F1, expected calibration error (ECE, 15 bins) and log loss on strong sensation votes.
+
+% ---------------------------------------------------------------------------
+\section{Baselines and baseline reproduction}
+\label{sec:baseline}
+
+Inside our design, a class prior, logistic regression, LightGBM and the A0 MLP give a no-information floor, a linear model, a strong tabular model and our reference network (Table~\ref{tab:results}). To check our data handling and show what a random split hides, we reproduce \citet{haghirad2024}: we train their random forest on preference with their twelve inputs (the five above plus age, gender, monthly outdoor temperature, season, climate, building type and cooling type), keeping every row that records all twelve: 18,532 rows against the paper's 17,814. On a stratified random 70/30 split, a 300-tree forest with depth and leaf size chosen by 5-fold cross validation reaches \textbf{66.5\%} accuracy (macro F1 0.600, Brier 0.447), against the paper's 72.4\% and a majority-class rate of 54.6\% (Figure~\ref{fig:baseline}). Possible, undemonstrated causes of the 5.9-point gap are the DB~II release (v2.1 merges the paper's mechanically ventilated category into mixed mode), a different class balance (745 more cooler, 152 fewer warmer votes) and the unstated oversampling order (63.7\% oversampling only training rows; 89.1\% oversampling before the split, which leaks duplicates). We did not tune toward 72.4\%.
+
+Trained without a whole study, the same forest reaches 66.6\% on G02 but only 48.4\% on G09, a hot, dry Indian study where most occupants ask for cooler and the training majority class scores 29.3\%. (Only 10 sources record all twelve inputs, so G02 and G09 are the only development sources it can hold out.) A random split hides this shift between studies, so we hold out whole sources.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.76\linewidth]{figures/baseline_report.png}
+  \caption{Baseline~\cite{haghirad2024}. Left: accuracy on a random 70/30 split (blue) and with a study held out (orange), dashed line: the paper's 72.4\%. Right: random split confusion matrix (row \%).}
+  \label{fig:baseline}
+\end{figure}
+
+% ---------------------------------------------------------------------------
+\section{Preliminary results}
+\label{sec:results}
+
+\begin{table}[H]
+  \caption{Development pool, mean over eight held-out sources. $\Delta$: MLP~A0 Brier minus the arm's (95\% pointwise bootstrap CI). Better: sources where the arm beats A0. BAL and BALt: B1/B2 and B1t/B2t, chosen on inner validation.}
+  \label{tab:results}
+  \centering\small
+  \begin{tabular}{@{}lrlrrr@{}}
+    \toprule
+    Model and arm & Brier & $\Delta$ vs MLP A0 [95\% CI] & Better & Acc. & ECE \\
+    \midrule
+    Class prior & 0.6085 & $-0.042$ [$-0.076$, $-0.016$] & 1/8 & 0.503 & 0.106 \\
+    Logistic regression, A0 & 0.5645 & $+0.002$ [$-0.005$, $+0.008$] & 5/8 & 0.556 & 0.083 \\
+    LightGBM, A0 & 0.5635 & $+0.003$ [$-0.003$, $+0.009$] & 5/8 & 0.547 & 0.076 \\
+    \midrule
+    MLP A0, keep every vote & 0.5661 & reference & -- & 0.551 & 0.083 \\
+    MLP R0, complete case & 0.5663 & $-0.000$ [$-0.004$, $+0.005$] & 3/8 & 0.554 & 0.084 \\
+    MLP R6, 3 SD outliers & 0.5700 & $-0.004$ [$-0.007$, $-0.001$] & 3/8 & 0.547 & 0.086 \\
+    MLP R5, drop $+3$ votes & 0.5645 & $+0.002$ [$-0.002$, $+0.005$] & 4/8 & 0.550 & 0.073 \\
+    MLP N2, cluster filter (adapted) & 0.7538 & $-0.188$ [$-0.238$, $-0.143$] & 0/8 & 0.465 & 0.290 \\
+    MLP C1 matched to N2 & 0.5662 & $-0.000$ [$-0.004$, $+0.004$] & 3/8 & 0.556 & 0.077 \\
+    MLP C2 matched to N2 & 0.6288 & $-0.063$ [$-0.105$, $-0.031$] & 0/8 & 0.539 & 0.174 \\
+    \midrule
+    MLP BAL, source balancing & 0.5641 & $+0.002$ [$-0.005$, $+0.010$] & 6/8 & 0.563 & 0.078 \\
+    MLP BALt, three-group balancing & 0.5615 & $+0.005$ [$-0.004$, $+0.013$] & 6/8 & 0.571 & 0.083 \\
+    MLP W1, GCE & 0.5687 & $-0.003$ [$-0.010$, $+0.003$] & 4/8 & 0.544 & 0.077 \\
+    MLP W2, Meta-Weight-Net & 0.5637 & $+0.002$ [$-0.000$, $+0.006$] & 6/8 & 0.557 & 0.080 \\
+    MLP W2a, attention weights & 0.5591 & $+0.007$ [$+0.002$, $+0.013$] & 7/8 & 0.568 & 0.070 \\
+    MLP MT, ordinal head & 0.5695 & $-0.003$ [$-0.009$, $+0.002$] & 2/8 & 0.550 & 0.089 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\textbf{Development iterations.} \emph{Run 1} (G01 held out, six-epoch models, two settings, 24 s on an RTX 5070) tested every arm end to end. \emph{Run 2} held out each development source with the full grid, one seed and three control repetitions (1,480 MLPs per split, 73.6 minutes of MLP training, 86.4 in total); A0's validation Brier spanned only 0.5351 to 0.5363 across the grid (median best epoch 4). Only one change followed inspected validation scores: correcting W1's probability link (validation Brier 0.657 to 0.540, A0 0.539). Other changes came from prediction-free audits (cooling-stratified inner groups), the source paper (N2 excludes empty matched cells~\cite{tan2025}) and TA feedback (W2a).
+
+\textbf{Baselines and cleaning rules (RQ1).} Every A0 model beats the class prior. The best (LightGBM with source balancing, Brier 0.5577) improves on it by about 0.05 (8\%), and the three A0 models lie within 0.003. R0, R5 and R6 move the mean Brier score by under 0.004 (Table~\ref{tab:results}, Figure~\ref{fig:paired}). This is below $\delta$, but development results are untested, so it is no evidence of an effect, not evidence of none.
+
+\begin{wrapfigure}{r}{0.44\linewidth}
+  \vspace{-14pt}
+  \centering
+  \includegraphics[width=\linewidth]{figures/paired_report.png}
+  \let\normalsize\small % caption in small type, this figure only
+  \par\vspace{-9pt}
+  \caption{Per-source $\Delta$ (A0 Brier minus arm Brier, positive favours the arm) for the MLP arms. Grey dots are sources, blue the mean and 95\% pointwise interval, the band $\pm\delta$. N2 lies off the scale (mean $-0.188$).}
+  \label{fig:paired}
+  \vspace{-12pt}
+\end{wrapfigure}
+N2 behaves differently. Our adapted version (three preference classes and five inputs, not seven sensation classes and twelve features) removes 54.5--66.6\% of training votes and worsens every development source, by 0.188 on average. In the controls, random deletion of the same number of votes has a near-zero effect (C1, $\Delta = -0.0001$), deletion matched within source and class costs 0.063 (C2, about a third of the harm), and the remaining 0.125 comes from the particular votes N2 removes, by a mechanism not yet identified. The filtered model is also badly calibrated (ECE 0.29 against 0.08; log loss 1.86 against 0.94). The 1.00 accuracy of \citet{tan2025} concerns another target and filtered test data.
+
+\textbf{Learned weighting (RQ2).} W2 and source balancing have almost the same Brier score (0.5637 against 0.5641), and on matched training data three-group balancing is slightly better (0.5615; BALt minus W2 $-0.0022$, 95\% CI $[-0.0104, +0.0055]$), so learned weighting does not yet clearly beat balancing. On strong sensation votes (seven sources with at least 30), W2's log loss is 1.057 against 1.095 for balancing, lower in six of seven. Exploratory W2a has the lowest MLP Brier score (0.5591, $\Delta = +0.007$, better on seven of eight), though attention's role is not yet isolated. Neither network suppresses hard votes (Figure~\ref{fig:weights}): both up-weight high-loss, warmer and strong no-change votes, and W2a down-weights strong cooler ones by about 6\%.
+
+\begin{figure}[H]
+  \centering
+  \begin{minipage}[c]{0.65\linewidth}
+    \includegraphics[width=\linewidth]{figures/weights_report.png}
+  \end{minipage}\hfill
+  \begin{minipage}[c]{0.33\linewidth}
+    \let\normalsize\small \hyphenpenalty=10000 % small, unhyphenated caption, this figure only
+    \caption[Mean learned weights]{\raggedright Mean learned weight (1~=~batch average) of the selected W2 and W2a models over the development splits, by training loss (left) and by preference class and sensation strength (right).}
+    \label{fig:weights}
+  \end{minipage}
+\end{figure}
+
+% ---------------------------------------------------------------------------
+\section{Discussion and next steps}
+
+\textbf{Challenges and risks.} \emph{Precision.} If final sources vary like the development pool, projected 95\% half-widths are 0.0016--0.0022 for R0, R5 and R6 and 0.0042 for W2 against balancing, so if effects stay this small the final run can show them below $\delta$. Our scorer includes an equivalence test for this (two one-sided sign-flip tests at $\pm\delta$, awaiting our advisor's sign-off). For strong sensation votes the half-width is 0.024, wider than the 0.010 noninferiority margin; if unresolved we will report it as inconclusive rather than move the margin, and we never pool development with final results~\cite{varma2006}. \emph{Fidelity and provenance.} N2's harm may not transfer to the original method, and possible duplicates of G09 and G34 keep the source count provisional.
+
+\textbf{Next steps.} (1) Finish the exposure and provenance audit and agree $\delta$, the equivalence test and the noninferiority margins with our advisor. (2) Before the code freeze, benchmark runtime, add a W2a ablation without attention, and preregister on OSF. (3) Run the eligible final splits once (provisionally 37) with the prespecified tests, and report failure cases, ablations and inconclusive results.
+
+\textbf{Team contributions.} Fengrui (David) Liu: literature review, report writing, code structure. Joonseong (Tim) Moon: literature review, figures, code structure. GitHub: \url{https://github.com/JoonseongMoon/IDL-Group-58}.
+
+\small
+\bibliographystyle{plainnat}
+\bibliography{refs}
+
+\end{document}

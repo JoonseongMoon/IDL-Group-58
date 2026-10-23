@@ -140,3 +140,29 @@ The reproduction falls 5.9 points short on a cohort that is not the paper's, wit
 ### Not run here
 
 `dev_fast` on the development pool, because the eight ids are not in `dev_pool.json` yet, and the protocol benchmark on the RTX 5070.
+
+## 23 October 2026, first development pool run (RTX 5070)
+
+Run on the project machine with `run_dev_pool.py --preset dev_fast`, all eight development sources (G01, G02, G09, G10, G32, G34, G35, G37). Every split passed the separation checks, no rule component failed and none was replaced by A0. Wall time per split 6.6 to 15.3 minutes (G01 397 s, G37 916 s), 86.4 minutes in all, 73.6 of them in MLP training. An earlier version of this entry said 77 minutes, which was wrong.
+
+### Checks on the results
+
+| Check | Result |
+|---|---|
+| Rescoring | The sealed predictions were scored again in the cloud sandbox with the same code. Every number in `dev_summary.csv` matched to within 5e-16 |
+| Independent pipeline | The teammate's starter code had scored the same eight sources before. Class prior 0.6084 there against 0.6085 here, and the A0 models of each family within 0.003 |
+| Skill over the prior | Every model family beats the class prior. Source averaged Brier, prior 0.6085, A0 0.5661 (MLP), 0.5645 (logistic regression), 0.5635 (LightGBM) |
+
+### Figure fixes
+
+`dev_paired_differences.png` now uses the protocol arm order, zooms to the arms within five δ and marks an arm beyond that at the edge with its mean, because N2 (mean −0.188) had squeezed every other arm into the δ band. `random_vs_loso.png` no longer clips its title or overlaps the paper label with the random split label. No number changed.
+
+### Report figures
+
+`make_report_figures.py` redraws the three result figures at the size they are printed in a 5.5 inch column (7 to 9 pt text), from the run outputs only. `reproduce_baseline.py` now stores the random split confusion matrix in `baseline.json`. For an older `baseline.json` the figure script refits the forest with the same seed and settings and checks that it reproduces the stored accuracy before drawing. On the 23 October outputs it did, to 1e-9.
+
+## 23 October 2026, midterm report and repository cleanup
+
+The midterm report is in `docs/midterm/`, built on the course template (`neurips_2019.sty`, unmodified) from the 23 October development results and the three figures of `make_report_figures.py`. Its body is five pages and every number comes from `dev_summary.csv`, `dev_contrasts.csv` and `baseline.json`. Corrections made during review are kept in the text. The δ illustration now starts from the true class probabilities and refers to expected Brier score, the BALt against W2 comparison is reported with its interval and no superiority claim, and the G23 exposure from the 18 October scorer test is disclosed as the one exception to the sealed confirmatory outer tests.
+
+The Korean translation of the proposal was removed, so the English proposal is the only version.

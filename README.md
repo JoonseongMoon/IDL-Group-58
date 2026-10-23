@@ -2,7 +2,8 @@
 
 Code for a nested leave one publication out study on the ASHRAE Global Thermal Comfort Database II (v2.1.0). It tests whether the vote cleaning rules used in published DB II work improve thermal preference prediction for studies a model has never seen, how much of any gain is selection, and whether learned per vote weighting beats simple source balancing without deleting any response.
 
-* Proposal, English and Korean: [`docs/proposal/`](docs/proposal/) (PDF with figures, Markdown for reading on GitHub)
+* Proposal: [`docs/proposal/`](docs/proposal/) (PDF with figures, Markdown for reading on GitHub)
+* Midterm report (11-785, Group 58): [`docs/midterm/Midterm_Report_Group58.pdf`](docs/midterm/Midterm_Report_Group58.pdf), with its Overleaf source in the same folder
 * Analysis protocol with the frozen implementation details (sections 1 to 14, amendments A1 to A11): [`docs/PROTOCOL.md`](docs/PROTOCOL.md). Code comments cite it as "doc 16".
 * Development log, with every check run so far: [`docs/DEV_LOG.md`](docs/DEV_LOG.md)
 
@@ -47,8 +48,9 @@ score_sealed.py        confirmatory scorer
 audit_splits.py        inner group balance and rule retention, no model trained
 r5_crosstab.py         sensation by preference table, no model trained
 selftest_*.py          checks on simulated numbers and synthetic predictions
-dev_pool.json          the development pool (fill in before the midterm run)
-docs/                  proposal, protocol, development log
+make_report_figures.py print sized figures for the midterm report
+dev_pool.json          the development pool (G01, G02, G09, G10, G32, G34, G35, G37)
+docs/                  proposal, protocol, development log, midterm report
 ```
 
 Scripts are run from the repository root. The data and every run output stay out of git (`.gitignore`).
@@ -106,6 +108,7 @@ python reproduce_baseline.py --data data --out runs\baseline --ros --leak-check
 | `runs\dev_scored\dev_paired_differences.png` | Per source A0 minus arm for the MLP arms, mean and interval, with the ±δ band |
 | `runs\dev_scored\w2_weights.png` | Learned weight by training loss and by vote group, W2 against W2a, at the selected settings |
 | `runs\dev_scored\dev_report.md` | The tables in one file, labelled as development results |
+| `figures_report\*.png` | Print sized versions of the paired difference, learned weight and baseline figures, from `python make_report_figures.py --data data --runs runs --out figures_report` |
 | `runs\baseline\baseline_random_split.png` | Always drawn. Random split accuracy against the majority class and the paper's 72.4% (a test run gave 66.5% on 18,532 rows), and the confusion matrix of the reproduced forest |
 | `runs\baseline\baseline.json`, `.csv`, `random_vs_loso.png` | Every number above, class counts against the paper's, and accuracy on each held out development source (the figure only when a development source is in the cohort) |
 
