@@ -55,7 +55,7 @@ DEV_FAST.update({
 SMOKE = copy.deepcopy(PROTOCOL)
 SMOKE.update({
     "main_seeds": 1, "control_reps": 2,
-    "mlp_arms": ["A0", "RULES", "C1", "C2", "B1", "B2", "B1t", "B2t", "W1", "W2", "W2a", "MT"],
+    "mlp_arms": ["A0", "RULES", "C1", "C2", "B1", "B2", "B1t", "B2t", "W1", "W2", "W2a", "W2f", "MT"],
 })
 SMOKE["mlp"].update({"lr": [3e-3], "weight_decay": [1e-4], "dropout": [0.1, 0.3],
                      "max_epochs": 6, "patience": 3, "batch_size": 1024})
@@ -63,7 +63,12 @@ SMOKE["lgbm"].update({"num_leaves": [15], "min_data_in_leaf": [200], "max_rounds
 SMOKE["logreg"].update({"C": [0.1, 1.0]})
 SMOKE["cpu_workers"] = 2
 
-PRESETS = {"protocol": PROTOCOL, "dev_fast": DEV_FAST, "smoke": SMOKE}
+# The final report describes the protocol grid and both feature-based weighting arms.
+FINAL_RECONSTRUCTION = copy.deepcopy(PROTOCOL)
+FINAL_RECONSTRUCTION["mlp_arms"].extend(["W2f", "W2a"])
+
+PRESETS = {"protocol": PROTOCOL, "dev_fast": DEV_FAST, "smoke": SMOKE,
+           "final_reconstruction": FINAL_RECONSTRUCTION}
 
 
 def get_config(preset="protocol", overrides=None):

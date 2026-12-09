@@ -22,6 +22,48 @@ Outer test predictions are always written to a sealed file with a hash. Each sco
 
 The 22 October amendments (protocol A11) are pending the PI's sign off.
 
+## W2f reconstruction for submission
+
+Branch `restore-w2f` starts at `8460e65`. W2f was reconstructed from the requested architecture and the shared W2a input code. The historical commit `553d2485` and tag `freeze-v1` were unavailable in this clone. The original W2f initialization and training trajectory are unverified.
+
+Each vote uses its detached cross-entropy loss, three preference indicators, five standardized inputs (air temperature, relative humidity, air speed, clothing, metabolic rate), then the five corresponding missingness flags. W2f applies a 14 → 32 affine projection, ReLU, and a 32 → 1 affine projection with a sigmoid. The two layers have 480 and 33 trainable parameters including biases. Each raw weight depends only on its own vote. W2, W2f and W2a divide their raw weights by the minibatch mean plus `1e-8` and use the existing virtual classifier update and weighting-group loss.
+
+The smoke preset includes all three learned weighters. The `final_reconstruction` preset enables W2f and W2a alongside the base protocol arms. With the pinned dataset installed, use a fresh output directory because the runner skips completed split folders:
+
+```sh
+python run_all_splits.py --data data --out runs/final_reconstruction --preset final_reconstruction --dev-pool dev_pool.json
+```
+
+Group 58’s final report (`11785_Final_Report_Group58.pdf`, “Nested source-held-out design” and “Training and batch sampling”) and its supplementary reproducibility table support these settings:
+
+| Setting | Reported value |
+|---|---|
+| Outer tests | 37 studies (51,532 votes). The eight sources in `dev_pool.json` remain eligible for the inner roles. |
+| Inner evaluation | Five rotated components. Average selected components’ probabilities without refitting. |
+| Training budget | Three main seeds, ten random-control repetitions, batches of 512 for both training and meta-updates, at most 200 epochs, patience 15. |
+| Eight-setting grid | Learning rate {0.001, 0.003}, weight decay {0.0001, 0.01}, dropout {0.1, 0.3}. |
+| Meta-update | Virtual learning rate 0.1, meta learning rate 0.001, meta weight decay 0.0001. |
+
+For unrecorded details the preset inherits the implementation at `8460e65`, including the master seed and minibatch RNG conventions. The original W2f initialization, exact final command, hardware flags and byte-for-byte frozen configuration have not been verified. The paper reports 383 ensembles per outer source and a mean W2f minus W2a Brier difference of −0.0011. This reconstruction has only been smoke-tested.
+
+### Smoke verification
+
+Executed from the repository root on CPU with PyTorch 2.9.0:
+
+```sh
+python selftest_weighters.py --out runs/reconstruction_smoke
+```
+
+The test called the existing `run_outer_split` runner on 264 synthetic votes from 11 sources. It held out one source (24 votes), ran two inner folds and trained six models. All three arms produced finite three-class probabilities summing to one. The Brier score computed from saved probabilities matched the runner output. Each weighter had 12 observed optimizer steps with nonzero gradients and parameter changes, with meta weight decay set to zero. W2f had 513 trainable parameters per model.
+
+| Arm | Mean inner Brier | Synthetic outer Brier |
+|---|---:|---:|
+| W2 | 0.670118 | 0.662710 |
+| W2f | 0.670488 | 0.661608 |
+| W2a | 0.669794 | 0.663527 |
+
+In a separate fixed-seed CPU regression check, W2 and W2a each produced predictions identical to the corresponding trainer from `8460e65`. A per-vote check also verified that modifying the other votes left the first vote’s raw W2f weight unchanged. The pinned DB II files were unavailable for this verification.
+
 ## Repository layout
 
 ```
