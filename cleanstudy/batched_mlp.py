@@ -19,8 +19,11 @@ mode "mwnet_attn" is W2a (exploratory, doc 16 A11). The same meta step, but the 
 self attention layer over the mini batch. Each vote is a token carrying its loss, its preference class, its
 standardised inputs and its missingness flags, so two votes with the same loss can get different weights.
 Source identity is not a token feature.
-mode "mwnet_ff" is W2f. It uses the same vote features and meta step as W2a, but its weighting network is
-a per-vote 14-to-32 ReLU layer and a sigmoid output, with no interaction between votes.
+mode "mwnet_feat" is W2f (doc 16 A12), the attention ablation of W2a. The same 14 token features, the same
+projection to attn_dim units with a ReLU and the same sigmoid output, initialised from the same seed stream as
+W2a so the shared parameters start equal, but with no attention layer. Each vote's weight then depends on that
+vote alone. W2 against W2f asks what the extra vote features add. W2f against W2a asks what letting votes in a
+mini batch see each other adds, together with the attention parameters that come with it.
 
 Randomness. Initial parameters come from each model's own seed. Mini batches and dropout masks come from
 one generator per batch of models, so a rerun of the same configuration reproduces exactly up to GPU
@@ -159,25 +162,6 @@ def weight_net(m, loss):
 N_TOKEN = 1 + N_CLASSES + 2 * N_IN  # loss, class one hot, standardised inputs, missingness flags
 
 
-def init_meta_ff(seeds, device):
-    """W2f: a feature-matched, per-vote 14 -> 32 -> 1 weighting network."""
-    hidden = 32
-    A1, c1, A2, c2 = [], [], [], []
-    for s in seeds:
-        rng = np.random.default_rng([int(s), 97])
-        A1.append(_uniform(rng, (N_TOKEN, hidden), 1 / math.sqrt(N_TOKEN)))
-        c1.append(_uniform(rng, (hidden,), 1 / math.sqrt(N_TOKEN)))
-        A2.append(_uniform(rng, (hidden, 1), 1 / math.sqrt(hidden)))
-        c2.append(_uniform(rng, (1,), 1 / math.sqrt(hidden)))
-    t = lambda a: torch.tensor(np.stack(a), device=device, requires_grad=True)
-    return {"A1": t(A1), "c1": t(c1), "A2": t(A2), "c2": t(c2)}
-
-
-def ff_weight_net(m, feats):
-    h = F.relu(torch.baddbmm(m["c1"].unsqueeze(1), feats, m["A1"]))
-    return torch.sigmoid(torch.baddbmm(m["c2"].unsqueeze(1), h, m["A2"])).squeeze(-1)
-
-
 def init_meta_attn(seeds, dim, device):
     Wf, bf, Wq, Wk, Wv, Wo, bo = [], [], [], [], [], [], []
     for s in seeds:
@@ -192,10 +176,41 @@ def init_meta_attn(seeds, dim, device):
 
 
 def token_features(ce, yb, xr, ms, med, mu, sd):
-    """(M, B, N_TOKEN) features shared by W2a/W2f. Nothing here carries a gradient to the classifier."""
+    """(M, B, N_TOKEN) features for the attention weighter. Nothing here carries a gradient to the classifier."""
     xs = (torch.where(ms > 0, med[:, None, :], xr) - mu[:, None, :]) / sd[:, None, :]
     oh = F.one_hot(yb, N_CLASSES).to(xs.dtype)
     return torch.cat([ce.detach().unsqueeze(-1), oh, xs, ms], dim=-1)
+
+
+def init_meta_feat(seeds, dim, device):
+    """W2f. W2a's parameters for the same seeds, keeping the projection and the output only."""
+    m = init_meta_attn(seeds, dim, device)
+    return {k: m[k] for k in ("Wf", "bf", "Wo", "bo")}
+
+
+def feat_weight_net(m, feats):
+    h = F.relu(torch.baddbmm(m["bf"].unsqueeze(1), feats, m["Wf"]))
+    return torch.sigmoid(torch.baddbmm(m["bo"].unsqueeze(1), h, m["Wo"])).squeeze(-1)
+
+
+def meta_param_count(mode, mcfg):
+    """Parameters of one weighting network, for the logs (A12)."""
+    if mode == "mwnet":
+        h = mcfg["meta_hidden"]
+        return 1 * h + h + h + 1
+    d = mcfg["attn_dim"]
+    base = N_TOKEN * d + d + d + 1
+    return base + (3 * d * d if mode == "mwnet_attn" else 0)
+
+
+def weigh_votes(meta, mode, ce, yb, xr, ms, med, mu, sd, mcfg):
+    """Raw weights in (0, 1) for one mini batch of every model, before normalising to mean one."""
+    if mode == "mwnet":
+        return weight_net(meta, ce.detach())
+    feats = token_features(ce, yb, xr, ms, med, mu, sd)
+    if mode == "mwnet_attn":
+        return attn_weight_net(meta, feats, mcfg["attn_heads"])
+    return feat_weight_net(meta, feats)
 
 
 def attn_weight_net(m, feats, heads):
@@ -231,12 +246,7 @@ def weight_diagnostics(state, data, specs, mcfg, max_rows=4096, seed=0):
         xr, ms, yb = data.xraw[ib], data.miss[ib], data.y[ib]
         logits, _ = forward(p, xr, ms, state["med"], state["mu"], state["sd"], None, False)
         ce = -torch.log_softmax(logits, -1).gather(-1, yb.unsqueeze(-1)).squeeze(-1)
-        if mode == "mwnet":
-            wv = weight_net(meta, ce)
-        elif mode == "mwnet_ff":
-            wv = ff_weight_net(meta, token_features(ce, yb, xr, ms, state["med"], state["mu"], state["sd"]))
-        else:
-            wv = attn_weight_net(meta, token_features(ce, yb, xr, ms, state["med"], state["mu"], state["sd"]), mcfg["attn_heads"])
+        wv = weigh_votes(meta, mode, ce, yb, xr, ms, state["med"], state["mu"], state["sd"], mcfg)
         W.append(wv / (wv.mean(1, keepdim=True) + 1e-8))
         Lo.append(ce)
     W, Lo = torch.cat(W, 1).cpu().numpy(), torch.cat(Lo, 1).cpu().numpy()
@@ -331,7 +341,7 @@ def _val_brier(p, data, vidx, vlen, med, mu, sd, chunk_rows, lscale):
 def train_batch(specs, data, mcfg, mode="standard", seed=0, log=None):
     """Train a list of model specs together. Each spec is a dict with
     train_idx, val_idx, weights (or None), lr, weight_decay, dropout, loss ('ce' or 'gce'), aux (lambda, 0 for none),
-    seed, tag, and for modes 'mwnet', 'mwnet_attn' and 'mwnet_ff' also meta_idx and meta_prob.
+    seed, tag, and for mode 'mwnet' also meta_idx and meta_prob.
     Returns per model results and the best parameters (for predict)."""
     dev = data.device
     M = len(specs)
@@ -367,16 +377,16 @@ def train_batch(specs, data, mcfg, mode="standard", seed=0, log=None):
     p = init_params([s["seed"] for s in specs], mcfg["hidden"], use_aux, dev)
     opt = StackedAdamW(p, lr, wd, decay_keys={"W1", "W2", "W3", "V"})
     meta = None
-    if mode in ("mwnet", "mwnet_attn", "mwnet_ff"):
+    if mode in ("mwnet", "mwnet_attn", "mwnet_feat"):
         if mode == "mwnet":
             meta = init_meta([s["seed"] for s in specs], mcfg["meta_hidden"], dev)
             mdecay = {"A1", "A2"}
-        elif mode == "mwnet_ff":
-            meta = init_meta_ff([s["seed"] for s in specs], dev)
-            mdecay = {"A1", "A2"}
-        else:
+        elif mode == "mwnet_attn":
             meta = init_meta_attn([s["seed"] for s in specs], mcfg["attn_dim"], dev)
             mdecay = {"Wf", "Wq", "Wk", "Wv", "Wo"}
+        else:
+            meta = init_meta_feat([s["seed"] for s in specs], mcfg["attn_dim"], dev)
+            mdecay = {"Wf", "Wo"}
         mopt = StackedAdamW(meta, torch.full((M,), mcfg["meta_lr"], device=dev),
                             torch.full((M,), mcfg["meta_weight_decay"], device=dev), decay_keys=mdecay)
         midx = torch.tensor(_pad([s["meta_idx"] for s in specs], np.int64), device=dev)
@@ -411,14 +421,7 @@ def train_batch(specs, data, mcfg, mode="standard", seed=0, log=None):
             else:
                 mpos = torch.multinomial(mprob, Bm, replacement=True, generator=gen)
                 mi = midx.gather(1, mpos)
-                if mode == "mwnet":
-                    weigh = lambda: weight_net(meta, ce.detach())
-                elif mode == "mwnet_ff":
-                    feats = token_features(ce, yb, xr, ms, med, mu, sd)
-                    weigh = lambda: ff_weight_net(meta, feats)
-                else:
-                    feats = token_features(ce, yb, xr, ms, med, mu, sd)
-                    weigh = lambda: attn_weight_net(meta, feats, mcfg["attn_heads"])
+                weigh = lambda: weigh_votes(meta, mode, ce, yb, xr, ms, med, mu, sd, mcfg)
                 wv = weigh()
                 wn = wv / (wv.mean(1, keepdim=True) + 1e-8)
                 Lv = (wn * ce).mean(1).sum()
@@ -462,7 +465,8 @@ def train_batch(specs, data, mcfg, mode="standard", seed=0, log=None):
     state = {"params": best, "med": med, "mu": mu, "sd": sd, "lscale": lscale, "mode": mode,
              "meta": {k: v.detach() for k, v in meta.items()} if meta is not None else None}
     timing = {"mode": mode, "n_models": M, "epochs_run": epochs_run, "steps_per_epoch": steps,
-              "seconds": seconds, "model_epochs": M * epochs_run}
+              "seconds": seconds, "model_epochs": M * epochs_run,
+              "meta_params_per_model": meta_param_count(mode, mcfg) if meta is not None else 0}
     return out, state, timing
 
 

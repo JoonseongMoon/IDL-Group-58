@@ -7,7 +7,8 @@ predictions are sealed as usual. score_dev_pool.py then opens them, and only the
 Usage
   python run_dev_pool.py --data data --dev-pool dev_pool.json --out runs/dev --preset dev_fast --cpu-workers 12
   python run_dev_pool.py ... --only G01            one development source, for a quick check
-A finished source (timing.json present) is skipped, so the run can resume."""
+A finished source (timing.json present) is skipped, so the run can resume. The run stops if the output folder holds
+a finished source from another configuration or other code (A12), so a changed setup needs a new folder."""
 import argparse
 import json
 import os
@@ -16,6 +17,7 @@ import shutil
 from cleanstudy import config as C
 from cleanstudy.data import load_primary, source_table
 from cleanstudy.devpool import describe, load_dev_pool
+from cleanstudy.provenance import check_resume
 from cleanstudy.run_split import run_outer_split
 
 
@@ -51,6 +53,7 @@ def main():
     print(describe(pool, st))
     if pool["n_drawn"] != 8:
         print(f"Warning: the pool lists {pool['n_drawn']} drawn sources, the plan has 8")
+    check_resume(a.out, cfg)
     os.makedirs(a.out, exist_ok=True)
     shutil.copy(a.dev_pool, os.path.join(a.out, "dev_pool_used.json"))
     gid = dict(zip(st.src, st.group_id))

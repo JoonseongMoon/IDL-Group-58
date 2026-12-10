@@ -1,8 +1,12 @@
 """Run presets. "protocol" is the candidate tuning budget in doc 16 section 14 (A7), used for the runtime
-benchmark and the confirmatory run. "dev_fast" is the development pool configuration for the midterm. It keeps
-the protocol's settings grid and stopping rule but uses one seed and three control repetitions, and adds the
-exploratory W2a arm. "smoke" is a tiny configuration for checking the code. Neither dev_fast nor smoke is
-confirmatory."""
+benchmark and the confirmatory run. Since A12 it includes the two secondary weighting arms, W2a (attention
+weighter) and W2f (the same 14 vote features without attention). "dev_fast" is the development pool
+configuration for the midterm. It keeps the protocol's settings grid and stopping rule but uses one seed and
+three control repetitions. "smoke" is a tiny configuration for checking the code. Neither dev_fast nor smoke is
+confirmatory.
+
+mlp_runs and tabular_runs list every arm run a configuration trains. run_split.py trains exactly these and
+provenance.expected_ensembles turns them into the sealed keys the confirmatory scorer requires (A12)."""
 import copy
 import json
 
@@ -24,7 +28,7 @@ PROTOCOL = {
     "main_seeds": 3,
     "control_reps": 10,                # 5 on rung 2 of the A8 ladder (doc 16 A10)
     "lgbm_controls": True,             # False on rungs 3 and 4
-    "mlp_arms": ["A0", "RULES", "C1", "C2", "B1", "B2", "B1t", "B2t", "W1", "W2", "MT"],
+    "mlp_arms": ["A0", "RULES", "C1", "C2", "B1", "B2", "B1t", "B2t", "W1", "W2", "W2a", "W2f", "MT"],
     "tabular_models": ["prior", "logreg", "lgbm"],
     "tabular_arms": ["A0", "RULES", "C1", "C2", "B1", "B2"],
     "mlp": {
@@ -32,7 +36,7 @@ PROTOCOL = {
         "hidden": [128, 64], "batch_size": 512, "max_epochs": 200, "patience": 15,
         "gce_q": 0.7, "aux_lambda": 0.5,
         "meta_lr": 1e-3, "meta_hidden": 100, "virtual_lr": 0.1, "meta_batch_size": 512, "meta_weight_decay": 1e-4,
-        "attn_dim": 32, "attn_heads": 2,       # W2a, exploratory (doc 16 A11)
+        "attn_dim": 32, "attn_heads": 2,       # W2a (doc 16 A11) and W2f (A12, attn_dim only)
         "min_delta": 1e-6,
     },
     "lgbm": {"num_leaves": [15, 63], "min_data_in_leaf": [20, 200], "learning_rate": 0.05,
@@ -47,28 +51,17 @@ PROTOCOL = {
 }
 
 DEV_FAST = copy.deepcopy(PROTOCOL)
-DEV_FAST.update({
-    "main_seeds": 1, "control_reps": 3,
-    "mlp_arms": ["A0", "RULES", "C1", "C2", "B1", "B2", "B1t", "B2t", "W1", "W2", "W2a", "MT"],
-})
+DEV_FAST.update({"main_seeds": 1, "control_reps": 3})
 
 SMOKE = copy.deepcopy(PROTOCOL)
-SMOKE.update({
-    "main_seeds": 1, "control_reps": 2,
-    "mlp_arms": ["A0", "RULES", "C1", "C2", "B1", "B2", "B1t", "B2t", "W1", "W2", "W2a", "W2f", "MT"],
-})
+SMOKE.update({"main_seeds": 1, "control_reps": 2})
 SMOKE["mlp"].update({"lr": [3e-3], "weight_decay": [1e-4], "dropout": [0.1, 0.3],
                      "max_epochs": 6, "patience": 3, "batch_size": 1024})
 SMOKE["lgbm"].update({"num_leaves": [15], "min_data_in_leaf": [200], "max_rounds": 150, "early_stopping": 20})
 SMOKE["logreg"].update({"C": [0.1, 1.0]})
 SMOKE["cpu_workers"] = 2
 
-# The final report describes the protocol grid and both feature-based weighting arms.
-FINAL_RECONSTRUCTION = copy.deepcopy(PROTOCOL)
-FINAL_RECONSTRUCTION["mlp_arms"].extend(["W2f", "W2a"])
-
-PRESETS = {"protocol": PROTOCOL, "dev_fast": DEV_FAST, "smoke": SMOKE,
-           "final_reconstruction": FINAL_RECONSTRUCTION}
+PRESETS = {"protocol": PROTOCOL, "dev_fast": DEV_FAST, "smoke": SMOKE}
 
 
 def get_config(preset="protocol", overrides=None):
@@ -90,6 +83,42 @@ def mlp_settings(cfg):
             for dr in m["dropout"]:
                 out.append({"lr": lr, "weight_decay": wd, "dropout": dr})
     return out
+
+
+# Order matters for reproducibility. Models of one mode share training batches in this order.
+MAIN_ARMS = ["A0", "B1", "B2", "B1t", "B2t", "W1", "W2", "W2a", "W2f", "MT"]
+WEIGHTING_ARMS = {"W2": "mwnet", "W2a": "mwnet_attn", "W2f": "mwnet_feat"}
+
+
+def mlp_runs(cfg):
+    """(arm, rule, run) for every MLP arm run. Main arms and rules get one run per seed, C1 and C2 one run per
+    deletion repetition (A2)."""
+    arms = cfg["mlp_arms"]
+    runs = []
+    for s in range(cfg["main_seeds"]):
+        runs += [(a, "-", s) for a in MAIN_ARMS if a in arms]
+        if "RULES" in arms:
+            runs += [("RULE", r, s) for r in cfg["course_rules"]]
+    for r in cfg["course_rules"]:
+        for a in ["C1", "C2"]:
+            if a in arms:
+                runs += [(a, r, j) for j in range(cfg["control_reps"])]
+    return runs
+
+
+def tabular_runs(cfg, family):
+    """(arm, rule, run) for one tabular family. LightGBM skips C1 and C2 on A8 rungs 3 and 4."""
+    runs = []
+    for a in cfg["tabular_arms"]:
+        if a in ("A0", "B1", "B2"):
+            runs.append((a, "-", 0))
+        elif a == "RULES":
+            runs += [("RULE", r, 0) for r in cfg["course_rules"]]
+        elif a in ("C1", "C2"):
+            if family == "lgbm" and not cfg.get("lgbm_controls", True):
+                continue
+            runs += [(a, r, j) for r in cfg["course_rules"] for j in range(cfg["control_reps"])]
+    return runs
 
 
 def lgbm_settings(cfg):

@@ -1,55 +1,63 @@
-"""The full run over all 45 outer splits, for after the code and settings are frozen (doc 16 gates 1 to 5).
-Each split writes its own folder. A finished split (timing.json present) is skipped, so the run can resume.
-Outer test sources stay sealed. score_sealed.py opens them once, at the end.
-Development pool sources (dev_pool.json, doc 16 A11) are skipped as outer tests, because run_dev_pool.py already
-ran them. They stay in training, weighting and validation for every confirmatory split. Pass --dev-pool none for
-the fully nested design with all 45 outer splits.
+"""The confirmatory run over the outer splits listed in freeze.json (doc 16 gates 1 to 5, A12).
 
-The A8 ladder rung chosen before the run is passed as options (doc 16 A8 and A10)
-  rung 2   --control-reps 5
-  rung 3   --control-reps 5 --no-lgbm-controls
-  rung 4   --control-reps 5 --no-lgbm-controls --inner-folds 3
-Usage: python run_all_splits.py --data data --out runs/final --preset protocol --dev-pool dev_pool.json --cpu-workers 12"""
+The configuration, including the A8 rung, comes from freeze.json (written by freeze.py), never from the command
+line. The run stops before training anything if the code differs from the frozen code, or if the output folder
+already holds a finished split from another configuration or other code. Each split writes its own folder. A
+finished split (timing.json present) is skipped, so the run can resume with the same command. Outer test sources
+stay sealed. score_sealed.py opens them once, at the end.
+
+Development pool sources are not in freeze.json's confirmatory list, because run_dev_pool.py already ran them.
+They stay in training, weighting and validation for every confirmatory split.
+
+Only settings that do not change any number may be given here: CPU workers and the device.
+Usage: python run_all_splits.py --data data --freeze freeze.json --out runs/final --cpu-workers 12"""
 import argparse
 import json
 import os
 
 from cleanstudy import config as C
 from cleanstudy.data import load_primary, source_table
-from cleanstudy.devpool import describe, load_dev_pool
+from cleanstudy.provenance import check_resume, config_hash, frozen_code_diff
 from cleanstudy.run_split import run_outer_split
+
+
+def load_frozen(path, cpu_workers=None, device=None):
+    fz = json.load(open(path))
+    if not fz.get("frozen"):
+        raise SystemExit(f"{path} is not a freeze file written by freeze.py")
+    changed = frozen_code_diff(fz)
+    if changed:
+        raise SystemExit(f"The code differs from the frozen code in {changed}. Check out the frozen commit "
+                         f"{fz['code']['git_commit']} and run again.")
+    cfg = dict(fz["config"])
+    cfg.update({"cpu_workers": cpu_workers or C.PROTOCOL["cpu_workers"], "device": device or "auto", "open_outer": False})
+    if config_hash(cfg) != fz["config_sha256"]:
+        raise SystemExit("The configuration read back from the freeze file does not match its own hash")
+    return fz, cfg
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", required=True)
+    ap.add_argument("--freeze", required=True, help="freeze.json written by freeze.py")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--preset", default="protocol", choices=list(C.PRESETS))
-    ap.add_argument("--dev-pool", default="dev_pool.json", help="development pool file, or 'none' for all 45 splits")
-    ap.add_argument("--inner-folds", type=int, choices=[3, 5])
-    ap.add_argument("--control-reps", type=int, choices=[5, 10])
-    ap.add_argument("--no-lgbm-controls", action="store_true")
     ap.add_argument("--cpu-workers", type=int)
-    ap.add_argument("--max-models-per-batch", type=int)
-    ap.add_argument("--set", action="append", default=[], help='JSON override, e.g. --set \'{"tf32": true}\'')
+    ap.add_argument("--device")
+    ap.add_argument("--only", nargs="*", help="run only these confirmatory group ids (for splitting the run over days)")
     a = ap.parse_args()
-    over = {k: v for k, v in {"inner_folds_run": a.inner_folds, "control_reps": a.control_reps,
-                              "cpu_workers": a.cpu_workers, "max_models_per_batch": a.max_models_per_batch}.items() if v}
-    if a.no_lgbm_controls:
-        over["lgbm_controls"] = False
-    for s in a.set:
-        over.update(json.loads(s))
-    cfg = C.get_config(a.preset, over)
-    cfg["open_outer"] = False
+    fz, cfg = load_frozen(a.freeze, a.cpu_workers, a.device)
     d, info = load_primary(a.data)
+    if info["sha256"] != fz["data"]["sha256"]:
+        raise SystemExit("Data files differ from the frozen data")
     st = source_table(d)
-    dev = set()
-    if a.dev_pool.lower() != "none":
-        pool = load_dev_pool(a.dev_pool, st)
-        dev = set(pool["group_ids"])
-        print(describe(pool, st))
+    conf = fz["confirmatory_sources"]
+    if a.only and set(a.only) - set(conf):
+        raise SystemExit(f"--only names sources outside the confirmatory list: {sorted(set(a.only) - set(conf))}")
+    check_resume(a.out, cfg)
+    os.makedirs(a.out, exist_ok=True)
+    print(f"{len(conf)} confirmatory splits, config {fz['config_sha256'][:12]}, code {fz['code']['sha256'][:12]}")
     for _, row in st.iterrows():
-        if row.group_id in dev:
+        if row.group_id not in conf or (a.only and row.group_id not in a.only):
             continue
         out = os.path.join(a.out, row.group_id)
         if os.path.exists(os.path.join(out, "timing.json")):
