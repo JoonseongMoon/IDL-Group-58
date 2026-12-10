@@ -2,7 +2,7 @@
 
 Code for a nested leave one publication out study on the ASHRAE Global Thermal Comfort Database II (v2.1.0). It tests whether the vote cleaning rules used in published DB II work improve thermal preference prediction for studies a model has never seen, how much of any gain is selection, and whether learned per vote weighting beats simple source balancing without deleting any response.
 
-This checkout contains the original pipeline used for the 37-source final evaluation, including W2f and W2a. The 29 pipeline files and the final configuration match the SHA-256 digests in [freeze.json](freeze.json). The archive records `6e3ecebf` when the code was frozen and `553d2485` in the final split manifests. The earlier [W2f reconstruction](https://github.com/JoonseongMoon/IDL-Group-58/tree/d92d14919bc19bd85b282bf4767d1f9332dc7865) remains available for reference.
+The 37-source final evaluation used this pipeline, including W2f and W2a. The hashes for the 29 pipeline files and the final configuration are recorded in [freeze.json](freeze.json).
 
 * Proposal: [`docs/proposal/`](docs/proposal/) (PDF with figures, Markdown for reading on GitHub)
 * Midterm report (11-785, Group 58): [`docs/midterm/Midterm_Report_Group58.pdf`](docs/midterm/Midterm_Report_Group58.pdf), with its Overleaf source in the same folder
