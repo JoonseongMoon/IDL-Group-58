@@ -19,6 +19,8 @@ mode "mwnet_attn" is W2a (exploratory, doc 16 A11). The same meta step, but the 
 self attention layer over the mini batch. Each vote is a token carrying its loss, its preference class, its
 standardised inputs and its missingness flags, so two votes with the same loss can get different weights.
 Source identity is not a token feature.
+mode "mwnet_ff" is W2f. It uses the same vote features and meta step as W2a, but its weighting network is
+a per-vote 14-to-32 ReLU layer and a sigmoid output, with no interaction between votes.
 
 Randomness. Initial parameters come from each model's own seed. Mini batches and dropout masks come from
 one generator per batch of models, so a rerun of the same configuration reproduces exactly up to GPU
@@ -157,6 +159,25 @@ def weight_net(m, loss):
 N_TOKEN = 1 + N_CLASSES + 2 * N_IN  # loss, class one hot, standardised inputs, missingness flags
 
 
+def init_meta_ff(seeds, device):
+    """W2f: a feature-matched, per-vote 14 -> 32 -> 1 weighting network."""
+    hidden = 32
+    A1, c1, A2, c2 = [], [], [], []
+    for s in seeds:
+        rng = np.random.default_rng([int(s), 97])
+        A1.append(_uniform(rng, (N_TOKEN, hidden), 1 / math.sqrt(N_TOKEN)))
+        c1.append(_uniform(rng, (hidden,), 1 / math.sqrt(N_TOKEN)))
+        A2.append(_uniform(rng, (hidden, 1), 1 / math.sqrt(hidden)))
+        c2.append(_uniform(rng, (1,), 1 / math.sqrt(hidden)))
+    t = lambda a: torch.tensor(np.stack(a), device=device, requires_grad=True)
+    return {"A1": t(A1), "c1": t(c1), "A2": t(A2), "c2": t(c2)}
+
+
+def ff_weight_net(m, feats):
+    h = F.relu(torch.baddbmm(m["c1"].unsqueeze(1), feats, m["A1"]))
+    return torch.sigmoid(torch.baddbmm(m["c2"].unsqueeze(1), h, m["A2"])).squeeze(-1)
+
+
 def init_meta_attn(seeds, dim, device):
     Wf, bf, Wq, Wk, Wv, Wo, bo = [], [], [], [], [], [], []
     for s in seeds:
@@ -171,7 +192,7 @@ def init_meta_attn(seeds, dim, device):
 
 
 def token_features(ce, yb, xr, ms, med, mu, sd):
-    """(M, B, N_TOKEN) features for the attention weighter. Nothing here carries a gradient to the classifier."""
+    """(M, B, N_TOKEN) features shared by W2a/W2f. Nothing here carries a gradient to the classifier."""
     xs = (torch.where(ms > 0, med[:, None, :], xr) - mu[:, None, :]) / sd[:, None, :]
     oh = F.one_hot(yb, N_CLASSES).to(xs.dtype)
     return torch.cat([ce.detach().unsqueeze(-1), oh, xs, ms], dim=-1)
@@ -212,6 +233,8 @@ def weight_diagnostics(state, data, specs, mcfg, max_rows=4096, seed=0):
         ce = -torch.log_softmax(logits, -1).gather(-1, yb.unsqueeze(-1)).squeeze(-1)
         if mode == "mwnet":
             wv = weight_net(meta, ce)
+        elif mode == "mwnet_ff":
+            wv = ff_weight_net(meta, token_features(ce, yb, xr, ms, state["med"], state["mu"], state["sd"]))
         else:
             wv = attn_weight_net(meta, token_features(ce, yb, xr, ms, state["med"], state["mu"], state["sd"]), mcfg["attn_heads"])
         W.append(wv / (wv.mean(1, keepdim=True) + 1e-8))
@@ -308,7 +331,7 @@ def _val_brier(p, data, vidx, vlen, med, mu, sd, chunk_rows, lscale):
 def train_batch(specs, data, mcfg, mode="standard", seed=0, log=None):
     """Train a list of model specs together. Each spec is a dict with
     train_idx, val_idx, weights (or None), lr, weight_decay, dropout, loss ('ce' or 'gce'), aux (lambda, 0 for none),
-    seed, tag, and for mode 'mwnet' also meta_idx and meta_prob.
+    seed, tag, and for modes 'mwnet', 'mwnet_attn' and 'mwnet_ff' also meta_idx and meta_prob.
     Returns per model results and the best parameters (for predict)."""
     dev = data.device
     M = len(specs)
@@ -344,9 +367,12 @@ def train_batch(specs, data, mcfg, mode="standard", seed=0, log=None):
     p = init_params([s["seed"] for s in specs], mcfg["hidden"], use_aux, dev)
     opt = StackedAdamW(p, lr, wd, decay_keys={"W1", "W2", "W3", "V"})
     meta = None
-    if mode in ("mwnet", "mwnet_attn"):
+    if mode in ("mwnet", "mwnet_attn", "mwnet_ff"):
         if mode == "mwnet":
             meta = init_meta([s["seed"] for s in specs], mcfg["meta_hidden"], dev)
+            mdecay = {"A1", "A2"}
+        elif mode == "mwnet_ff":
+            meta = init_meta_ff([s["seed"] for s in specs], dev)
             mdecay = {"A1", "A2"}
         else:
             meta = init_meta_attn([s["seed"] for s in specs], mcfg["attn_dim"], dev)
@@ -387,6 +413,9 @@ def train_batch(specs, data, mcfg, mode="standard", seed=0, log=None):
                 mi = midx.gather(1, mpos)
                 if mode == "mwnet":
                     weigh = lambda: weight_net(meta, ce.detach())
+                elif mode == "mwnet_ff":
+                    feats = token_features(ce, yb, xr, ms, med, mu, sd)
+                    weigh = lambda: ff_weight_net(meta, feats)
                 else:
                     feats = token_features(ce, yb, xr, ms, med, mu, sd)
                     weigh = lambda: attn_weight_net(meta, feats, mcfg["attn_heads"])

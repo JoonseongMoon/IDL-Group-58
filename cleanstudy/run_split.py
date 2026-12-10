@@ -14,7 +14,7 @@ Outputs, all in out_dir:
   balancing_choice.csv        B1 or B2 per seed (four group comparator, H2) and B1t or B2t (three group
                               mechanism comparator), chosen on inner validation
   timing.csv, timing.json     measured runtime per stage
-  w2_weights_by_group.csv     mean learned weight by preference class and strong sensation, W2 and W2a models
+  w2_weights_by_group.csv     mean learned weight by preference class and strong sensation, W2 variants
   w2_weight_curve.csv         mean learned weight by loss bin, and W2's raw weight function on a loss grid
   outer_test_sealed.npz/.json outer test probabilities and their hash, not scored (doc 16 A9)
   cross_source_duplicates.csv records shared across sources (provenance evidence)
@@ -226,7 +226,7 @@ def run_outer_split(d, data_info, outer, cfg, out_dir):
     arms = cfg["mlp_arms"]
     runs = []  # (arm, rule, run_index)
     for s in range(cfg["main_seeds"]):
-        for a in ["A0", "B1", "B2", "B1t", "B2t", "W1", "W2", "W2a", "MT"]:
+        for a in ["A0", "B1", "B2", "B1t", "B2t", "W1", "W2", "W2a", "W2f", "MT"]:
             if a in arms:
                 runs.append((a, "-", s))
         if "RULES" in arms:
@@ -237,10 +237,11 @@ def run_outer_split(d, data_info, outer, cfg, out_dir):
             if a in arms:
                 for j in range(cfg["control_reps"]):
                     runs.append((a, r, j))
-    std_specs, mw_specs, at_specs, replaced = [], [], [], []
+    std_specs, mw_specs, at_specs, ff_specs, replaced = [], [], [], [], []
     for (a, r, j) in runs:
         for k in folds:
-            dkey = {"W1": ("A0", "-", 0), "MT": ("A0", "-", 0), "W2a": ("W2", "-", 0)}.get(
+            dkey = {"W1": ("A0", "-", 0), "MT": ("A0", "-", 0), "W2a": ("W2", "-", 0),
+                    "W2f": ("W2", "-", 0)}.get(
                 a, (a, r, j if a in ("C1", "C2") else 0))
             comp = fold_comps[k][dkey]
             for si, stg in enumerate(settings):
@@ -253,18 +254,20 @@ def run_outer_split(d, data_info, outer, cfg, out_dir):
                         "lr": stg["lr"], "weight_decay": stg["weight_decay"], "dropout": stg["dropout"],
                         "loss": "gce" if a == "W1" else "ce", "aux": mcfg["aux_lambda"] if a == "MT" else 0.0,
                         "seed": _seed(cfg["seed"], outer, k, si, j), "tag": tag}
-                if a in ("W2", "W2a"):
+                if a in ("W2", "W2a", "W2f"):
                     spec.update({"meta_idx": comp["meta_idx"], "meta_prob": comp["meta_prob"]})
-                    (mw_specs if a == "W2" else at_specs).append(spec)
+                    {"W2": mw_specs, "W2a": at_specs, "W2f": ff_specs}[a].append(spec)
                 else:
                     std_specs.append(spec)
     if replaced and not any(s["tag"][0] == "A0" for s in std_specs):
         raise RuntimeError("fallback needs A0 models")
-    log(f"MLP: {len(std_specs)} standard models, {len(mw_specs)} W2 models and {len(at_specs)} W2a models on "
+    log(f"MLP: {len(std_specs)} standard models, {len(mw_specs)} W2 models, {len(at_specs)} W2a models "
+        f"and {len(ff_specs)} W2f models on "
         f"{device_report(device)}, {len(replaced)} components replaced by A0")
     VAL, TEST, TIMING, WGROUP, WCURVE = {}, {}, [], [], []
     t = time.time()
-    for mode, specs in (("standard", std_specs), ("mwnet", mw_specs), ("mwnet_attn", at_specs)):
+    for mode, specs in (("standard", std_specs), ("mwnet", mw_specs), ("mwnet_attn", at_specs),
+                        ("mwnet_ff", ff_specs)):
         B = cfg["max_attn_models_per_batch"] if mode == "mwnet_attn" else cfg["max_models_per_batch"]
         for bi in range(0, len(specs), B):
             chunk = specs[bi:bi + B]
@@ -406,9 +409,17 @@ def run_outer_split(d, data_info, outer, cfg, out_dir):
     # ---------- timing and manifest ----------
     T["total"] = time.time() - t_all
     pd.DataFrame(TIMING).to_csv(os.path.join(out_dir, "timing.csv"), index=False)
-    import lightgbm, sklearn, torch
-    json.dump({"stages_seconds": T, "n_mlp_models": len(std_specs) + len(mw_specs) + len(at_specs),
+    import sklearn, torch
+    try:
+        import lightgbm
+        lightgbm_version = lightgbm.__version__
+    except ImportError:
+        if cfg["tabular_models"]:
+            raise
+        lightgbm_version = None
+    json.dump({"stages_seconds": T, "n_mlp_models": len(std_specs) + len(mw_specs) + len(at_specs) + len(ff_specs),
                "n_mlp_standard": len(std_specs), "n_mlp_w2": len(mw_specs), "n_mlp_w2a": len(at_specs),
+               "n_mlp_w2f": len(ff_specs),
                "n_mlp_control": int(sum(s["tag"][0] in ("C1", "C2") for s in std_specs)),
                "n_mlp_replaced": len(replaced), "n_tabular_components": len(tab_val),
                "inner_folds_run": len(folds), "control_reps": cfg["control_reps"],
@@ -416,7 +427,7 @@ def run_outer_split(d, data_info, outer, cfg, out_dir):
                "test_rows": int(len(test_rows))}, open(os.path.join(out_dir, "timing.json"), "w"), indent=2)
     json.dump({"config": cfg, "data": data_info, "outer_test": gid[outer], "device": device_report(device),
                "versions": {"python": platform.python_version(), "numpy": np.__version__, "pandas": pd.__version__,
-                            "torch": torch.__version__, "lightgbm": lightgbm.__version__, "sklearn": sklearn.__version__},
+                            "torch": torch.__version__, "lightgbm": lightgbm_version, "sklearn": sklearn.__version__},
                "platform": platform.platform(), "cpu_count": os.cpu_count()},
               open(os.path.join(out_dir, "manifest.json"), "w"), indent=2, default=str)
     log(f"Done in {T['total']:.1f}s. Stages {json.dumps({k: round(v, 1) for k, v in T.items()})}")
