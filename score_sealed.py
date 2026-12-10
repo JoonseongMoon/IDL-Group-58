@@ -1,8 +1,13 @@
 """Open the sealed outer test predictions once and run the confirmatory analysis (doc 16 sections 1, 8, 14).
 Only for the frozen full run over the confirmatory sources. It refuses to run without --confirm-frozen.
 
-Confirmatory sources are all primary sources minus the development pool (dev_pool.json, doc 16 A11). A sealed
-folder whose outer test is a development source is skipped, never scored here (score_dev_pool.py scores those).
+Everything that decides the analysis comes from freeze.json (freeze.py, A12): the confirmatory sources, the course
+rules, the expected ensembles, delta, m_B, m_L, the minimum counts and the number of permutations. Before any
+prediction is opened, cleanstudy.integrity checks the whole run folder against it (every confirmatory split
+present and finished, frozen configuration, code and data, sealed hashes, the expected ensembles, the fallback
+records). Any problem stops the scorer with integrity_report.json and nothing scored. A run still in progress can
+be checked with --check-only, which opens no prediction and needs no --confirm-frozen. Both stop if the code, the scorer included, differs from the frozen code. There is no option to score
+an incomplete run, since that would open confirmatory outer tests before the run is complete.
 
 Per source, an arm's score is the mean over its runs of each run's ensemble score (A2).
 H1a  A0 minus rule, two sided sign-flip, Holm over the four course rules, plus the equivalence test within
@@ -17,19 +22,22 @@ H3   R0 minus A0 on F sources, noninferiority within m_B, then superiority
 Sensitivities  H1a over sources with at least --min-votes votes. H2 noninferiority over all sources and vote
      weighted by strong sensation count. The whole ensemble A0 fallback and the conditional analysis.
 Secondary  per arm source averaged and vote weighted Brier, log loss, accuracy, macro F1, ECE, clip counts.
+           The weighting comparisons BAL - W2a, W2 - W2f, W2f - W2a and W2 - W2a, pointwise intervals only (A12).
 
-Usage: python score_sealed.py --data data --runs runs/final --dev-pool dev_pool.json --out runs/final_scored --confirm-frozen"""
+Usage
+  python score_sealed.py --data data --freeze freeze.json --runs runs/final --out runs/final_scored --check-only
+  python score_sealed.py --data data --freeze freeze.json --runs runs/final --out runs/final_scored --confirm-frozen"""
 import argparse
-import glob
+import hashlib
 import json
 import os
 
 import numpy as np
 import pandas as pd
 
-from cleanstudy import config as C
 from cleanstudy.data import load_primary, source_table
-from cleanstudy.devpool import describe, load_dev_pool
+from cleanstudy.integrity import check_run
+from cleanstudy.provenance import frozen_code_diff
 from cleanstudy.metrics import EPS, LOGLOSS_CAP, score_block
 from cleanstudy.stats import bootstrap_ci, family_h1, h2, h3, sign_flip_test, weighted_test
 
@@ -39,35 +47,46 @@ def main():
     ap.add_argument("--data", required=True)
     ap.add_argument("--runs", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--dev-pool", default="dev_pool.json", help="development pool file. Pass 'none' for the fully nested design")
-    ap.add_argument("--delta", type=float, default=0.010)
-    ap.add_argument("--m-B", type=float, default=0.005)
-    ap.add_argument("--m-L", type=float, default=0.010)
-    ap.add_argument("--min-strong", type=int, default=30)
-    ap.add_argument("--min-votes", type=int, default=200)
-    ap.add_argument("--n-perm", type=int, default=100_000)
+    ap.add_argument("--freeze", required=True, help="freeze.json written by freeze.py")
+    ap.add_argument("--check-only", action="store_true", help="check the run folder, open nothing")
     ap.add_argument("--confirm-frozen", action="store_true")
     a = ap.parse_args()
-    if not a.confirm_frozen:
+    if not (a.confirm_frozen or a.check_only):
         raise SystemExit("Refusing to open outer tests. Freeze code, settings and margins first, then pass --confirm-frozen.")
+    fz_raw = open(a.freeze, "rb").read()
+    fz = json.loads(fz_raw)
+    if not fz.get("frozen"):
+        raise SystemExit(f"{a.freeze} is not a freeze file written by freeze.py")
+    changed = frozen_code_diff(fz)
+    if changed:  # the scorer and the integrity check are frozen code too
+        raise SystemExit(f"The code differs from the frozen code in {changed}. Check out the frozen commit "
+                         f"{fz['code']['git_commit']} before checking or scoring.")
+    an = fz["analysis"]
+    a.delta, a.m_B, a.m_L = an["delta"], an["m_B"], an["m_L"]
+    a.min_strong, a.min_votes, a.n_perm = an["min_strong"], an["min_votes"], an["n_perm"]
     os.makedirs(a.out, exist_ok=True)
-    d, _ = load_primary(a.data)
+    d, info = load_primary(a.data)
+    if info["sha256"] != fz["data"]["sha256"]:
+        raise SystemExit("Data files differ from the frozen data")
     st = source_table(d)
-    pool = None if a.dev_pool.lower() == "none" else load_dev_pool(a.dev_pool, st, required=True)
-    dev_gids = set(pool["group_ids"]) if pool else set()
-    if pool:
-        print(describe(pool, st))
-    rules = C.PROTOCOL["course_rules"]
-    rows, fails, skipped = [], [], []
-    folders = sorted(glob.glob(os.path.join(a.runs, "G*")))
-    if not folders:
-        raise SystemExit(f"No outer split folders (G01 to G45) found in {a.runs}")
+    n_votes_all = d.groupby("group_id").size().to_dict()
+    problems, folders = check_run(a.runs, fz, n_votes_all)
+    report = {"freeze_sha256": hashlib.sha256(fz_raw).hexdigest(), "runs": os.path.abspath(a.runs),
+              "confirmatory_sources": len(fz["confirmatory_sources"]), "folders_checked": len(folders),
+              "passed": not problems, "problems": problems}
+    json.dump(report, open(os.path.join(a.out, "integrity_report.json"), "w"), indent=2)
+    if problems:
+        raise SystemExit(f"Integrity check failed, nothing scored ({len(problems)} problems, "
+                         f"see {os.path.join(a.out, 'integrity_report.json')}):\n  " + "\n  ".join(problems[:20]))
+    print(f"Integrity check passed for {len(folders)} confirmatory splits")
+    if a.check_only:
+        return
+    dev_gids = set(fz["dev_pool"]["group_ids"])
+    rules = fz["config"]["course_rules"]
+    rows, fails, skipped = [], [], sorted(dev_gids)
     for folder in folders:
         seal = json.load(open(os.path.join(folder, "outer_test_sealed.json")))
         g = seal["outer_test"]
-        if g in dev_gids:
-            skipped.append(g)
-            continue
         sub = d[d.group_id == g]
         y, strong = sub.y.values, sub.strong.values
         z = np.load(os.path.join(folder, "outer_test_sealed.npz"))
@@ -117,8 +136,9 @@ def main():
     pd.DataFrame(sec).to_csv(os.path.join(a.out, "secondary_by_arm.csv"), index=False)
 
     out = {"margins": {"delta": a.delta, "m_B": a.m_B, "m_L": a.m_L}, "min_strong": a.min_strong, "min_votes": a.min_votes,
+           "n_perm": a.n_perm, "freeze_sha256": report["freeze_sha256"], "integrity": "passed",
            "confirmatory_sources": int(ens.group_id.nunique()), "development_sources_skipped": sorted(skipped),
-           "dev_pool": {k: pool[k] for k in ("group_ids", "sha256", "note")} if pool else "none, fully nested",
+           "dev_pool": fz["dev_pool"],
            "failure_rate": {}, "logloss_clip": {"eps": EPS, "cap_nats": LOGLOSS_CAP,
                                                 "note": "shares per arm in secondary_by_arm.csv"}}
     for r in rules:
@@ -177,6 +197,24 @@ def main():
             dh3 = dh3[dh3.index.isin(fsrc)].dropna()
             res["H3"] = h3(dh3.values, a.m_B, n_perm=a.n_perm)
             res["H3"]["sources"] = int(len(dh3))
+            sec = {"label": "secondary weighting comparisons, pointwise intervals, no test (A12). Positive favours the "
+                            "second arm. W2 - W2f is the value of the 14 vote features, W2f - W2a the value of attention "
+                            "across the mini batch together with its extra parameters"}
+            for name, x, y in (("BAL - W2a", None, "W2a"), ("W2 - W2f", "W2", "W2f"),
+                               ("W2f - W2a", "W2f", "W2a"), ("W2 - W2a", "W2", "W2a")):
+                if arm(fam, y).empty:
+                    continue
+                entry = {}
+                for metric in ("brier", "strong_logloss"):
+                    xs = bal(metric) if x is None else arm(fam, x, metric=metric)
+                    dd = (xs - arm(fam, y, metric=metric)).dropna()
+                    if metric == "strong_logloss":
+                        dd = dd[dd.index.isin(enough_strong)]
+                    if len(dd) > 1:
+                        entry[metric] = {"sources": int(len(dd)), "mean": float(dd.mean()),
+                                         "ci_pointwise": bootstrap_ci(dd.values)}
+                sec[name] = entry
+            res["weighting_secondary"] = sec
         out[fam] = res
     json.dump(out, open(os.path.join(a.out, "hypotheses.json"), "w"), indent=2, default=float)
     print(json.dumps(out, indent=2, default=float))

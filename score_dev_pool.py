@@ -11,7 +11,7 @@ Outputs in --out
   dev_contrasts.csv        the protocol contrasts on the development sources, with the per source SD and the
                            interval half width it implies for the confirmatory sources against delta (gate 5)
   dev_paired_differences.png   per source A0 minus arm for the MLP arms, with the +-delta band
-  w2_weights.png           learned weight by loss and by vote group for W2 and W2a, when logged
+  w2_weights.png           learned weight by loss and by vote group for W2, W2f and W2a, when logged
   dev_report.md            the numbers above in plain text for the report
 
 Usage: python score_dev_pool.py --data data --dev-pool dev_pool.json --runs runs/dev --out runs/dev_scored"""
@@ -150,9 +150,13 @@ def main():
         f"noninferiority, sources with at least {a.min_strong} strong sensation votes")
     add("H2m BALt - W2 (Brier)", col("mlp BALt"), col("mlp W2"), "W2 better than three group balancing",
         note="pointwise only in the protocol")
-    add("W2a exploratory, BAL - W2a (Brier)", col("mlp BAL"), col("mlp W2a"), "W2a better than balancing",
-        note="exploratory, no test")
-    add("W2a exploratory, W2 - W2a (Brier)", col("mlp W2"), col("mlp W2a"), "W2a better than W2", note="exploratory, no test")
+    add("Secondary, BAL - W2a (Brier)", col("mlp BAL"), col("mlp W2a"), "W2a better than balancing",
+        note="secondary, pointwise only (A12)")
+    add("Secondary, W2 - W2f (Brier)", col("mlp W2"), col("mlp W2f"), "the 14 vote features help (W2f better than W2)",
+        note="secondary, pointwise only (A12)")
+    add("Secondary, W2f - W2a (Brier)", col("mlp W2f"), col("mlp W2a"), "attention helps (W2a better than W2f)",
+        note="secondary, pointwise only (A12)")
+    add("Secondary, W2 - W2a (Brier)", col("mlp W2"), col("mlp W2a"), "W2a better than W2", note="secondary, pointwise only (A12)")
     fdev = set(st[st.mgroup == "F"].group_id) & dev
     add("H3 R0 - A0, F sources", col("mlp R0")[lambda s: s.index.isin(fdev)], col("mlp A0"),
         "A0 better than R0", "m_B", a.m_B, n_proj["F"], "noninferiority then superiority")
@@ -176,7 +180,7 @@ def _style(ax):
     ax.tick_params(colors=INK2, labelsize=9, length=0)
 
 
-ARM_ORDER = ["R0", "R6", "R5", "N2", "B1", "B2", "BAL", "B1t", "B2t", "BALt", "W1", "W2", "W2a", "MT"]
+ARM_ORDER = ["R0", "R6", "R5", "N2", "B1", "B2", "BAL", "B1t", "B2t", "BALt", "W1", "W2", "W2f", "W2a", "MT"]
 ARM_GROUP = {"R0": "cleaning rules", "B1": "source balancing", "W1": "loss and weighting"}
 
 
@@ -256,7 +260,7 @@ def plot_weights(folders, out):
     grp, cur = pd.concat(grp), pd.concat(cur)
     grp.to_csv(os.path.join(out, "dev_w2_weights_by_group.csv"), index=False)
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(9.6, 3.6), dpi=200)
-    colors = {"W2": BLUE, "W2a": ORANGE}
+    colors = {"W2": BLUE, "W2f": GREY, "W2a": ORANGE}
     tr = cur[cur.kind == "training_rows"]
     for armname, c in colors.items():
         t = tr[tr.arm == armname]
@@ -275,11 +279,13 @@ def plot_weights(folders, out):
     g["mw"] = g.w / g.n
     keys = [(c, s) for c in range(3) for s in (False, True)]
     x = np.arange(len(keys))
-    width = 0.38
-    for k, (armname, c) in enumerate(colors.items()):
+    shown = [a for a in colors if (g.arm == a).any()]
+    width = 0.8 / max(1, len(shown))
+    for k, armname in enumerate(shown):
+        c = colors[armname]
         gg = g[g.arm == armname].set_index(["class", "strong_sensation"]).reindex(keys)
         if gg.mw.notna().any():  # deviation from the mean weight of one, so a lollipop from 1
-            xs = x + (k - 0.5) * width
+            xs = x + (k - (len(shown) - 1) / 2) * width
             a2.vlines(xs, 1, gg.mw.values, color=c, linewidth=2)
             a2.scatter(xs, gg.mw.values, s=36, color=c, edgecolors="white", linewidths=1.2, zorder=3)
     a2.axhline(1, color=INK2, linewidth=0.8)

@@ -166,3 +166,53 @@ Run on the project machine with `run_dev_pool.py --preset dev_fast`, all eight d
 The midterm report is in `docs/midterm/`, built on the course template (`neurips_2019.sty`, unmodified) from the 23 October development results and the three figures of `make_report_figures.py`. Its body is five pages and every number comes from `dev_summary.csv`, `dev_contrasts.csv` and `baseline.json`. Corrections made during review are kept in the text. The δ illustration now starts from the true class probabilities and refers to expected Brier score, the BALt against W2 comparison is reported with its interval and no superiority claim, and the G23 exposure from the 18 October scorer test is disclosed as the one exception to the sealed confirmatory outer tests.
 
 The Korean translation of the proposal was removed, so the English proposal is the only version.
+
+## 12 November 2026, freeze preparation (cloud sandbox)
+
+Two CPU cores, no GPU, PyTorch 2.15.0 on CPU, pandas 3.0.5. Both data hashes match. Changes follow protocol A12, pending Prof. Sawyer's sign off.
+
+### Changes
+
+| File | Change |
+|---|---|
+| `cleanstudy/batched_mlp.py` | W2f, the attention ablation of W2a (mode `mwnet_feat`). Same 14 vote features, projection, output and seed stream as W2a, no attention layer. `weigh_votes` serves all three weighting networks. Parameter count per network in `timing.csv` |
+| `cleanstudy/config.py` | W2a and W2f in the protocol preset, so in `dev_fast` and `smoke` too. `mlp_runs` and `tabular_runs` list every arm run, used by the runner and by the freeze record |
+| `cleanstudy/run_split.py` | Trains W2f in its own batches. Writes the configuration, code and data hashes and the git state into `outer_test_sealed.json` and `manifest.json`, and the network sizes into `timing.json` |
+| `cleanstudy/provenance.py` | New. Code hash over every pipeline source file with line endings normalised, git commit and state, configuration hash without execution only keys, expected sealed ensembles, and the resume check |
+| `cleanstudy/integrity.py` | New. The checks `score_sealed.py` runs before opening anything (protocol A12 item 3). Reads no label |
+| `freeze.py` | New. Writes `freeze.json`. Refuses an uncommitted tree |
+| `run_all_splits.py` | Configuration only from `freeze.json`. Stops on changed code or a mixed output folder. `--only` for running the splits in parts |
+| `run_dev_pool.py` | Stops on a mixed output folder, so the next development run needs a new folder |
+| `score_sealed.py` | Requires `--freeze`. Takes margins, rules, sources and permutations from it. Integrity check first, `--check-only` to check without opening. The four weighting comparisons of A12 item 1 with pointwise intervals |
+| `score_dev_pool.py` | W2f in the tables and figures, the A12 weighting comparisons in place of the two W2a contrasts |
+| `project_runtime.py` | Projects over the confirmatory splits (37) unless `--dev-pool none` |
+| `selftest_scoring.py`, `selftest_pipeline.py` | Cover the freeze, the integrity check and W2f |
+
+### Checks that passed
+
+| Check | Result |
+|---|---|
+| W2f against W2a | For the same seeds the shared parameters start equal. Changing every other vote in a mini batch leaves a W2f weight unchanged and changes a W2a weight. Network sizes 301 (W2), 513 (W2f) and 3,585 (W2a) |
+| Tiny real split | G23 held out, one epoch, A0, W2, W2a and W2f. Every arm trained, weight diagnostics written for all three weighting arms, sealed file carries the hashes. Predictions sealed and not scored |
+| `selftest_stats.py` | Passed, unchanged |
+| `selftest_pipeline.py` | Passed. The forced fallback records also pass the integrity check |
+| `selftest_scoring.py` | Synthetic freeze, 127 ensembles per split, 37 confirmatory sources. Decisions as before, the four weighting comparisons have the built in signs, a correctly logged fallback gives a failure rate of 1/37. The integrity check refused, before opening anything, a missing split, a prediction file changed after sealing, a split from another configuration, a missing ensemble, a failed component that was trained instead of replaced, and a development source in the confirmatory folder |
+| Freeze to integrity check on real outputs | A one epoch smoke freeze, then `run_all_splits.py --only G08 G11 G45` and `score_sealed.py --check-only`. The three real splits passed every check, and the only problem reported was the 34 splits not run, so nothing was scored. Changing one line of code stopped the runner, and a second freeze with another dropout stopped it from adding splits to the same folder |
+
+### Procedural note
+
+The end to end check held out three confirmatory sources (G08, G11, G45) with one epoch smoke models. Their predictions were sealed and only the label free integrity check read them, so no confirmatory score was seen and their status is unchanged, as with the G23 mini runs of 21 October.
+
+### Fixes after review the same night
+
+A review of the changes found three gaps, all fixed before any freeze.
+
+1. `score_sealed.py` compared the code hashes stored in the sealed files but not its own code, so a scorer edited after the freeze could still run. It now stops, also with `--check-only`, when any pipeline file differs from `freeze.json` (`provenance.frozen_code_diff`, shared with the runner).
+2. `freeze.py` refused a dirty tree but let through a tree whose state git could not report (`dirty` None), which the reviewer's environment returned. It now freezes only when git reports the tree clean.
+3. The integrity check did not look at `balancing_choice.csv`, and the scorer averages BAL over the seeds it finds, so a missing row would have silently changed a source's balancing score. The check now requires one B1 or B2 choice and one B1t or B2t choice for every seed and nothing else.
+
+`selftest_scoring.py` now also refuses a missing balancing row and a freeze whose scorer code differs. Both self tests passed again, the three real splits from the end to end check passed the balancing check, and `freeze.py` refused a copy with no git state and the sandbox tree with uncommitted files.
+
+### Not run here
+
+The new `dev_fast` run on the development pool with W2f, the protocol benchmark on the RTX 5070, the freeze itself and the confirmatory run.
